@@ -90,7 +90,6 @@ function uptime(startedAt) {
 const LANG = { ja: "日本語", en: "英語", zh: "中国語", "zh-hk": "中国語(香港)", ko: "韓国語" };
 const isFollowedGame = (id) => !!settings && settings.followed_games.some((g) => g.id === id);
 const isFollowedTag = (t) => !!settings && settings.followed_tags.some((x) => x.toLowerCase() === t.toLowerCase());
-const isFavGame = (id) => !!settings && settings.fav_games.some((g) => g.id === id);
 const isExcludedGame = (id) => !!settings && settings.excluded_games.some((g) => g.id === id);
 
 // ---------------- 状態表示 ----------------
@@ -139,8 +138,8 @@ function renderSummary() {
   if (!settings) return;
   const s = settings;
   const parts = [];
-  if (s.fav_only && s.fav_games.length) parts.push(`好きなジャンル ${s.fav_games.length} 件から`);
-  else if (s.fav_only) parts.push("好きなジャンルで検索(未登録のため全体から)");
+  if (s.fav_only && s.followed_games.length) parts.push(`好きなカテゴリ ${s.followed_games.length} 件から`);
+  else if (s.fav_only) parts.push("好きなカテゴリで検索(まだ無いので全体から)");
   else parts.push("選んだ言語の配信全体から");
   parts.push(`言語: ${s.languages.map((l) => LANG[l] || l).join("・")}`);
   parts.push(`視聴者 ${s.min_viewers}〜${s.max_viewers} 人`);
@@ -149,12 +148,12 @@ function renderSummary() {
   if (s.exclude_tags.length) parts.push(`除外タグ ${s.exclude_tags.length} 件`);
   if (status.no_login) parts.push("ログインなし");
   else if (s.hide_followed) parts.push(`フォロー中(${status.followed_count ?? 0})は出さない`);
-  if (s.followed_games.length || s.followed_tags.length) parts.push(`フォロー中: カテゴリ ${s.followed_games.length} 件・タグ ${s.followed_tags.length} 件`);
+  if ((!s.fav_only && s.followed_games.length) || s.followed_tags.length) parts.push(`フォロー中: カテゴリ ${s.followed_games.length} 件・タグ ${s.followed_tags.length} 件`);
   $("summary").textContent = parts.join("  ·  ");
-  // 「好きなジャンルで検索」の切り替えと、未登録のときの注意を実状態に合わせる
+  // 「好きなカテゴリで検索」の切り替えと、フォロー中のカテゴリが無いときの注意を実状態に合わせる
   $("favOnly").checked = !!s.fav_only;
   $("autoScan").checked = !!s.auto_scan;
-  $("favOnlyWarn").classList.toggle("hidden", !(s.fav_only && s.fav_games.length === 0));
+  $("favOnlyWarn").classList.toggle("hidden", !(s.fav_only && s.followed_games.length === 0));
 }
 
 // ---------------- 一覧 ----------------
@@ -331,7 +330,7 @@ function toggleFollowGame(game) {
     toast(`「${game.name}」のフォローを外しました`);
   } else {
     settings.followed_games.push({ id: game.id, name: game.name });
-    // フォローと除外は両立させない(「好きなジャンル」への登録と同じ扱い)。
+    // フォローと除外は両立させない。
     settings.excluded_games = settings.excluded_games.filter((g) => g.id !== game.id);
     toast(`「${game.name}」をフォローしました`);
   }
@@ -351,7 +350,7 @@ function toggleFollowTag(tag) {
 }
 
 // カテゴリーの除外の登録・解除。登録すると、そのカテゴリの配信は一覧に出なくなる。
-// 保存時の normalize でも行われるが、画面の表示をすぐ合わせるため、好き・フォローからも外す。
+// 保存時の normalize でも行われるが、画面の表示をすぐ合わせるため、フォローからも外す。
 function toggleExcludeGame(game) {
   if (!game || !game.id) return;
   const i = settings.excluded_games.findIndex((g) => g.id === game.id);
@@ -360,7 +359,6 @@ function toggleExcludeGame(game) {
     toast(`カテゴリー「${game.name}」の除外を外しました`);
   } else {
     settings.excluded_games.push({ id: game.id, name: game.name });
-    settings.fav_games = settings.fav_games.filter((g) => g.id !== game.id);
     settings.followed_games = settings.followed_games.filter((g) => g.id !== game.id);
     toast(`カテゴリー「${game.name}」を除外しました(一覧に出しません)`,
       { label: "設定で確認", onClick: () => { $("cats").classList.add("hidden"); openSettingsAt("exgames", game.id); } });
@@ -368,20 +366,6 @@ function toggleExcludeGame(game) {
   saveNow();
 }
 
-// 「好きなジャンル」(fav_games)の登録・解除。登録すると除外からは外れる。
-function toggleFavGame(game) {
-  if (!game || !game.id) return;
-  const i = settings.fav_games.findIndex((g) => g.id === game.id);
-  if (i >= 0) {
-    settings.fav_games.splice(i, 1);
-    toast(`「${game.name}」を好きなジャンルから外しました`);
-  } else {
-    settings.fav_games.push({ id: game.id, name: game.name });
-    settings.excluded_games = settings.excluded_games.filter((g) => g.id !== game.id);
-    toast(`「${game.name}」を好きなジャンルに追加しました`);
-  }
-  saveNow();
-}
 
 // ---------------- カテゴリ名の入力補助 ----------------
 
@@ -431,7 +415,7 @@ function catRow(c) {
   return el("div", { class: "cat" + (excluded ? " excluded" : "") }, img, el("span", { text: c.name }),
     el("button", {
       class: followed ? "onb" : "", text: followed ? "★ フォロー中" : "☆ フォロー",
-      title: "好きなカテゴリとして登録します(探すときの近道と優先表示に使います)",
+      title: "好きなカテゴリに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリで検索」をオンにすると、入れたカテゴリの配信だけに絞ります)",
       onclick: () => toggleFollowGame({ id: c.id, name: c.name }),
     }),
     el("button", {
@@ -577,7 +561,6 @@ let lastMainCatFind = null;
 
 function mainCatRow(c) {
   const followed = isFollowedGame(c.id);
-  const fav = isFavGame(c.id);
   const excluded = isExcludedGame(c.id);
   const art = catArt(c, 52, 70);
   const img = art.startsWith("https://static-cdn.jtvnw.net/") ? el("img", { src: art, alt: "" }) : null;
@@ -585,13 +568,8 @@ function mainCatRow(c) {
   return el("div", { class: "cat" + (excluded ? " excluded" : "") }, img, el("span", { text: c.name }),
     el("button", {
       class: followed ? "onb" : "", text: followed ? "★ フォロー中" : "☆ フォロー",
-      title: "好きなカテゴリとして登録します(探すときの近道と優先表示に使います)",
+      title: "好きなカテゴリに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリで検索」をオンにすると、入れたカテゴリの配信だけに絞ります)",
       onclick: () => toggleFollowGame({ id: c.id, name: c.name }),
-    }),
-    el("button", {
-      class: fav ? "onb" : "", text: fav ? "✓ 好きなジャンル" : "＋ 好きなジャンル",
-      title: "「好きなジャンル」で探すときの対象にします",
-      onclick: () => toggleFavGame({ id: c.id, name: c.name }),
     }),
     el("button", {
       class: excluded ? "ngb" : "", text: excluded ? "除外中(解除)" : "✕ 除外",
@@ -608,10 +586,16 @@ function renderMainCatResults() {
     box.replaceChildren();
     return;
   }
-  box.replaceChildren();
-  if (!lastMainCatFind.length) box.append(el("span", { class: "muted", text: "見つかりませんでした" }));
+  box.replaceChildren(mainCatHead(lastMainCatFind.length ? `検索結果 ${lastMainCatFind.length} 件` : "見つかりませんでした"));
   for (const c of lastMainCatFind) box.append(mainCatRow(c));
   box.classList.remove("hidden");
+}
+
+// 検索結果の一覧の見出し。「閉じる」で一覧を片付ける(入力欄の文字は残す)。
+function mainCatHead(text, cls) {
+  return el("div", { class: "cat-head" },
+    el("span", { class: cls || "muted", text }),
+    el("button", { text: "閉じる", title: "検索結果の一覧を閉じます", onclick: () => { lastMainCatFind = null; renderMainCatResults(); } }));
 }
 
 async function searchMainCats() {
@@ -624,7 +608,8 @@ async function searchMainCats() {
     lastMainCatFind = await invoke("search_categories", { query: q });
     renderMainCatResults();
   } catch (e) {
-    box.replaceChildren(el("span", { class: "error", text: String(e) }));
+    lastMainCatFind = null;
+    box.replaceChildren(mainCatHead(String(e), "error"));
   }
 }
 
@@ -712,7 +697,9 @@ function renderSettings() {
   $("liveQuiet").checked = s.live_quiet;
   $("liveSlow").checked = s.live_slow;
   $("liveInterval").value = s.live_interval_min;
-  $("favGames").replaceChildren(...s.fav_games.map((g) => chip(g.name, () => { s.fav_games = s.fav_games.filter((x) => x.id !== g.id); saveNow(); })));
+  $("favGames").replaceChildren(...(s.followed_games.length
+    ? s.followed_games.map((g) => chip(g.name, () => { s.followed_games = s.followed_games.filter((x) => x.id !== g.id); saveNow(); }))
+    : [el("span", { class: "muted", text: "まだありません(カテゴリの「☆ フォロー」で入ります)" })]));
   renderExGames();
   $("incTags").replaceChildren(...s.include_tags.map((t) => chip(t, () => { s.include_tags = s.include_tags.filter((x) => x !== t); saveNow(); })));
   $("exTags").replaceChildren(...s.exclude_tags.map((t) => chip(t, () => { s.exclude_tags = s.exclude_tags.filter((x) => x !== t); saveNow(); })));

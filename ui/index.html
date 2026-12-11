@@ -34,8 +34,8 @@
 <div id="findBar">
   <div class="find-row">
     <span class="find-label">探し方</span>
-    <label title="オンのときだけ、登録した好きなジャンルの配信に絞ります"><input type="checkbox" id="favOnly"> 好きなジャンルで検索</label>
-    <span id="favOnlyWarn" class="error hidden">好きなジャンルがまだ登録されていません。いまは全体から探しています。カテゴリ検索で「＋ 好きなジャンル」を押すと登録できます。</span>
+    <label title="オンのときだけ、好きなカテゴリ(フォロー中のカテゴリ)の配信に絞ります"><input type="checkbox" id="favOnly"> 好きなカテゴリで検索</label>
+    <span id="favOnlyWarn" class="error hidden">好きなカテゴリ(フォロー中のカテゴリ)がまだありません。いまは全体から探しています。カテゴリ検索で「☆ フォロー」を押すと入ります。</span>
   </div>
   <div class="find-row">
     <span class="find-label">カテゴリ検索</span>
@@ -126,9 +126,9 @@
     </section>
 
     <section>
-      <h3>ジャンル(カテゴリ)</h3>
-      <p class="muted">カテゴリの検索と追加は、メイン画面の「カテゴリ検索」からできます。カテゴリーの除外は「カテゴリー」画面でもできます。</p>
-      <h4>好きなジャンル <span class="muted">(メイン画面の「好きなジャンルで検索」をオンにしたときに使う)</span></h4>
+      <h3>カテゴリー</h3>
+      <p class="muted">カテゴリの検索とフォローは、メイン画面の「カテゴリ検索」と「カテゴリー」画面からできます。カテゴリーの除外も同じところでできます。</p>
+      <h4>好きなカテゴリ(フォロー中) <span class="muted">(メイン画面の「好きなカテゴリで検索」をオンにすると、ここに絞る。× で外す)</span></h4>
       <div id="favGames" class="chips"></div>
       <h4>除外したカテゴリー <span class="muted">(常に出さない。新しく入れた順)</span> <span class="muted" id="exGamesCount"></span></h4>
       <div id="exGames" class="people"></div>
@@ -257,7 +257,7 @@
     </div>
     <div class="row"><input id="catFindQuery" placeholder="カテゴリ名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off"><button id="catFindBtn">検索</button><div id="catFindSuggest" class="ac-list hidden"></div></div>
     <div id="catFindResults" class="cat-results"></div>
-    <h4>好きなカテゴリ(フォロー中) <span class="muted">(「探す」で、そのカテゴリ・タグの配信だけを一覧に出します。除外したカテゴリーは一覧に出しません)</span></h4>
+    <h4>好きなカテゴリ(フォロー中) <span class="muted">(「探す」で、そのカテゴリ・タグの配信だけを一覧に出します。除外したカテゴリーは一覧に出しません。メイン画面の「好きなカテゴリで検索」で絞るのは、カテゴリだけです。タグは含みません)</span></h4>
     <div id="followedCats" class="cat-results"></div>
     <div id="followedTags" class="cat-results"></div>
     <h4>人気のカテゴリー <span class="muted">(視聴者数の多い順)</span></h4>

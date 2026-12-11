@@ -108,13 +108,13 @@ pub struct Ctx<'a> {
     pub followed: &'a HashSet<String>,
 }
 
-/// 「好きなジャンルで検索」が効いているか。好きなジャンルが空のときは効かせない
+/// 「好きなカテゴリで検索」が効いているか。フォロー中のカテゴリが空のときは効かせない
 /// (黙って 0 件にならないようにし、そのあいだは全体から探す。画面側には注意を出す)。
 pub fn fav_filter_active(s: &Settings) -> bool {
-    s.fav_only && !s.fav_games.is_empty()
+    s.fav_only && !s.followed_games.is_empty()
 }
 
-/// 除外ジャンル・カテゴリ未設定の扱い。履歴に残すかどうかもこれで決める。
+/// 除外したカテゴリー・カテゴリ未設定の扱い。履歴に残すかどうかもこれで決める。
 pub fn base_ok(st: &HelixStream, s: &Settings) -> bool {
     if s.excluded_games
         .iter()
@@ -125,7 +125,7 @@ pub fn base_ok(st: &HelixStream, s: &Settings) -> bool {
     if st.game_id.is_empty() && (s.hide_no_category || fav_filter_active(s)) {
         return false;
     }
-    if fav_filter_active(s) && !s.fav_games.iter().any(|g| g.id == st.game_id) {
+    if fav_filter_active(s) && !s.followed_games.iter().any(|g| g.id == st.game_id) {
         return false;
     }
     true
@@ -366,7 +366,7 @@ fn base_query(s: &Settings) -> Vec<(String, String)> {
 
 /// 取得の本体。まず対象カテゴリを並列に拾い(sweep)、そのあと従来の全体チェーンを
 /// 裏で回してカテゴリ外の配信も拾い切る(fallback)。fav 検索のときは対象が
-/// fav_games に限られるので、sweep のみで全体チェーンは回さない。
+/// フォロー中のカテゴリに限られるので、sweep のみで全体チェーンは回さない。
 async fn crawl(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -394,12 +394,12 @@ async fn crawl(
         }
     };
     if fav_mode {
-        for g in s.fav_games.iter().take(100) {
+        for g in s.followed_games.iter().take(100) {
             push_target(&mut targets, &g.id);
         }
     } else {
-        // フォロー中・好きなジャンルを最優先に拾う
-        for g in s.followed_games.iter().chain(s.fav_games.iter()) {
+        // フォロー中のカテゴリを最優先に拾う
+        for g in s.followed_games.iter() {
             push_target(&mut targets, &g.id);
         }
         // 前回の結果で関連配信が多かったカテゴリ(上位 HISTORY_TARGET_CAP 件)。
@@ -1112,6 +1112,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create test dir");
         dir
+    }
+
+    fn stream_in(game_id: &str) -> HelixStream {
+        HelixStream {
+            id: "s1".into(),
+            user_id: "u1".into(),
+            user_login: "login".into(),
+            user_name: "name".into(),
+            game_id: game_id.into(),
+            game_name: game_id.into(),
+            title: String::new(),
+            tags: None,
+            viewer_count: 3,
+            started_at: String::new(),
+            language: "ja".into(),
+            thumbnail_url: String::new(),
+        }
+    }
+
+    fn game(id: &str) -> crate::settings::Game {
+        crate::settings::Game {
+            id: id.into(),
+            name: id.into(),
+            added_at: 0,
+        }
+    }
+
+    #[test]
+    fn narrowing_uses_followed_categories() {
+        // オンでフォロー中のカテゴリがあるときは、その配信だけを残す(カテゴリなしも落とす)
+        let on = Settings {
+            fav_only: true,
+            followed_games: vec![game("10")],
+            ..Settings::default()
+        };
+        assert!(fav_filter_active(&on));
+        assert!(base_ok(&stream_in("10"), &on));
+        assert!(!base_ok(&stream_in("20"), &on));
+        assert!(!base_ok(&stream_in(""), &on));
+        // オンでもフォロー中のカテゴリが無いあいだは、絞らずに全体から探す
+        let empty = Settings {
+            fav_only: true,
+            ..Settings::default()
+        };
+        assert!(!fav_filter_active(&empty));
+        assert!(base_ok(&stream_in("20"), &empty));
+        // オフのあいだは、フォローしていても絞らない。除外したカテゴリーは常に落とす
+        let off = Settings {
+            followed_games: vec![game("10")],
+            excluded_games: vec![game("30")],
+            ..Settings::default()
+        };
+        assert!(base_ok(&stream_in("20"), &off));
+        assert!(!base_ok(&stream_in("30"), &off));
     }
 
     fn write_last_streams(dir: &std::path::Path, saved_at: i64) {

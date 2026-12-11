@@ -19,13 +19,16 @@ fn is_zero(v: &i64) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// 「好きなジャンルで検索」の切り替え。オンのときだけ fav_games に絞って探す。
+    /// 「好きなカテゴリで検索」の切り替え。オンのときだけ followed_games に絞って探す。
     /// 既定はオフで、そのときは常に全体から探す(旧 mode フィールドの置き換え。
     /// 旧 settings.json の "mode" は読み込み時に無視され、全体から探す扱いになる)。
     pub fav_only: bool,
     pub languages: Vec<String>,
     pub min_viewers: u32,
     pub max_viewers: u32,
+    /// 前の版(0.1.0)の「好きなジャンル」。いまはフォロー中のカテゴリと同じものにしたので、
+    /// 前の版の settings.json を読むためだけに残す。normalize で followed_games に移し、保存はしない。
+    #[serde(skip_serializing)]
     pub fav_games: Vec<Game>,
     pub excluded_games: Vec<Game>,
     pub include_tags: Vec<String>,
@@ -35,8 +38,8 @@ pub struct Settings {
     pub interval_min: u32,
     pub notify_fav: bool,
     pub notify_new: bool,
-    /// フォロー中のカテゴリ(ゲーム)。探すときのショートカット・優先表示・開始通知に使う。
-    /// 「好きなジャンル」(fav_games)とは別物で、取得のしかたには影響しない。
+    /// フォロー中のカテゴリ(ゲーム)。画面では「好きなカテゴリ」とも呼ぶ。
+    /// 探すときのショートカット・優先表示・開始通知に使い、fav_only がオンのときは、ここに絞って探す。
     pub followed_games: Vec<Game>,
     /// フォロー中のタグ。include_tags(絞り込み)とは別物。
     pub followed_tags: Vec<String>,
@@ -126,22 +129,19 @@ impl Settings {
         };
         self.include_tags = clean(&self.include_tags);
         self.exclude_tags = clean(&self.exclude_tags);
+        // 前の版の「好きなジャンル」は、フォロー中のカテゴリの後ろに足す(重なりは、すぐ下で id ごとに1つにする)
+        self.followed_games.append(&mut self.fav_games);
         // dedup_by も連続した重複しか消さないため、id で一意化する
-        let mut seen_ids = std::collections::HashSet::new();
-        self.fav_games.retain(|g| seen_ids.insert(g.id.clone()));
         let mut seen_ids = std::collections::HashSet::new();
         self.excluded_games
             .retain(|g| seen_ids.insert(g.id.clone()));
-        // 除外したジャンルは好きなジャンルから外す
         let ex: Vec<String> = self.excluded_games.iter().map(|g| g.id.clone()).collect();
-        self.fav_games.retain(|g| !ex.contains(&g.id));
-        self.fav_games.truncate(100);
         // フォロー中のカテゴリ・タグも同じ流儀で整える
         self.followed_tags = clean(&self.followed_tags);
         let mut seen_ids = std::collections::HashSet::new();
         self.followed_games
             .retain(|g| seen_ids.insert(g.id.clone()));
-        // 除外したジャンルはフォローからも外す
+        // 除外したカテゴリーはフォローから外す
         self.followed_games.retain(|g| !ex.contains(&g.id));
         self.followed_games.truncate(100);
         self
@@ -173,7 +173,12 @@ impl Settings {
 
     /// 取得のしかたに関わる値。変わったら、すぐ取り直す。
     pub fn crawl_key(&self) -> String {
-        let favs: Vec<&str> = self.fav_games.iter().map(|g| g.id.as_str()).collect();
+        // フォロー中のカテゴリは、絞り込みがオンのときだけ取得のしかたに関わる
+        let favs: Vec<&str> = if self.fav_only {
+            self.followed_games.iter().map(|g| g.id.as_str()).collect()
+        } else {
+            vec![]
+        };
         let ex: Vec<&str> = self.excluded_games.iter().map(|g| g.id.as_str()).collect();
         format!(
             "{}|{}|{}|{}|{}|{}|{}",
@@ -235,6 +240,10 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn ids(v: &[Game]) -> Vec<&str> {
+        v.iter().map(|g| g.id.as_str()).collect()
+    }
+
     fn game(id: &str) -> Game {
         Game {
             id: id.into(),
@@ -284,29 +293,38 @@ mod tests {
     }
 
     #[test]
-    fn excluded_game_leaves_fav_and_followed() {
+    fn excluded_game_leaves_followed() {
         let s = Settings {
-            fav_games: vec![game("1"), game("2")],
             followed_games: vec![game("2"), game("3")],
             excluded_games: vec![game("2"), game("2")],
             ..Settings::default()
         }
         .normalize();
         assert_eq!(s.excluded_games.len(), 1);
-        assert_eq!(
-            s.fav_games
-                .iter()
-                .map(|g| g.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["1"]
-        );
-        assert_eq!(
-            s.followed_games
-                .iter()
-                .map(|g| g.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["3"]
-        );
+        assert_eq!(ids(&s.followed_games), vec!["3"]);
+    }
+
+    #[test]
+    fn old_fav_games_move_into_followed() {
+        // 前の版(0.1.0)の settings.json。「好きなジャンル」と「フォロー中」が別々にある
+        let s: Settings = serde_json::from_str(
+            r#"{"fav_only": true,
+                "fav_games": [{"id":"1","name":"a"},{"id":"2","name":"b"},{"id":"9","name":"x"}],
+                "followed_games": [{"id":"2","name":"b"},{"id":"3","name":"c"}],
+                "excluded_games": [{"id":"9","name":"x"}]}"#,
+        )
+        .unwrap();
+        let s = s.normalize();
+        // フォロー中が先、足した分が後ろ。重なり(2)は1つ、除外したもの(9)は入らない
+        assert_eq!(ids(&s.followed_games), vec!["2", "3", "1"]);
+        assert!(s.fav_games.is_empty());
+        // 保存し直したファイルには、前の項目を書かない
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("fav_games"));
+        assert!(json.contains("\"fav_only\":true"));
+        // 画面から戻ってくる設定(fav_games なし)でも、そのまま読める
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(ids(&back.normalize().followed_games), vec!["2", "3", "1"]);
     }
 
     #[test]
@@ -331,6 +349,21 @@ mod tests {
         assert_eq!(a.crawl_key(), b.crawl_key());
         b.max_viewers = 99;
         assert_ne!(a.crawl_key(), b.crawl_key());
+    }
+
+    #[test]
+    fn following_changes_crawl_key_only_while_narrowing() {
+        let off = Settings::default();
+        let mut off_followed = off.clone();
+        off_followed.followed_games.push(game("1"));
+        assert_eq!(off.crawl_key(), off_followed.crawl_key());
+        let on = Settings {
+            fav_only: true,
+            ..Settings::default()
+        };
+        let mut on_followed = on.clone();
+        on_followed.followed_games.push(game("1"));
+        assert_ne!(on.crawl_key(), on_followed.crawl_key());
     }
 
     #[test]
