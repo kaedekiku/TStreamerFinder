@@ -1,0 +1,26 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Node
+node_modules/
+
+# Rust build artifacts
+target/
+src-tauri/gen/
+
+# 実行時のデータ(exe の隣に自動で作られる。トークンや履歴が入る)
+data/
+*.log
+
+# ビルドした exe と配布用のまとめ
+*.exe
+dist/
+
+# 配布物に入れない機能のソース(Windows の登録に書き込むため、公開しない)
+src-tauri/src/autostart.rs
+
+# Claude Code
+.claude/settings.local.json

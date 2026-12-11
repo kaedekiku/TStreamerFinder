@@ -1,0 +1,42 @@
+[package]
+name = "tstreamerfinder"
+version = "0.1.0"
+edition = "2021"
+description = "Twitch の配信中の一覧から、見たい配信者を探す Windows 用アプリ"
+license = "MIT"
+publish = false
+
+[lib]
+name = "tstreamerfinder_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "TStreamerFinder"
+path = "src/main.rs"
+
+[features]
+default = []
+# 配布物には入れない機能。src/autostart.rs があるときだけビルドできる。
+autostart = ["dep:winreg"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+notify-rust = "4.19"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+chrono = "0.4"
+winreg = { version = "0.52", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

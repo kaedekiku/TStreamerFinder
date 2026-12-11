@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>配信者さがし</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">配信者さがし</div>
+  <select id="sort" title="並べ方">
+    <option value="recommended">♥ が先・視聴者が多い順</option>
+    <option value="viewers_desc">視聴者が多い順</option>
+    <option value="viewers_asc">視聴者が少ない順</option>
+    <option value="started">配信開始が新しい順</option>
+    <option value="random">ランダム</option>
+    <option value="new">初めて見つかった順</option>
+    <option value="similar">♥ と似ている順</option>
+  </select>
+  <input id="q" class="q" type="search" placeholder="名前・タイトルで絞る" title="配信者の名前・ID・配信タイトルに含まれる語で一覧を絞ります(空白で区切ると、すべてを含むものだけ)">
+  <span id="count" class="count"></span>
+  <span class="spacer"></span>
+  <span id="status" class="status"></span>
+  <label class="autoscan" title="オンのあいだは、設定の「取得の間隔」ごとに自動で取得し、通知も出します。オフのあいだは、「更新」を押したときだけ取得します"><input type="checkbox" id="autoScan"> 自動更新</label>
+  <button id="refresh" title="今すぐ Twitch から取得し直します">⟳ 更新</button>
+  <button id="openCats">カテゴリー</button>
+  <button id="openSettings" class="primary">設定</button>
+</header>
+<div id="summary" class="summary"></div>
+<div id="browseBar" class="summary hidden"></div>
+<div id="sortNote" class="summary note hidden"></div>
+
+<div id="findBar">
+  <div class="find-row">
+    <span class="find-label">探し方</span>
+    <label title="オンのときだけ、登録した好きなジャンルの配信に絞ります"><input type="checkbox" id="favOnly"> 好きなジャンルで検索</label>
+    <span id="favOnlyWarn" class="error hidden">好きなジャンルがまだ登録されていません。いまは全体から探しています。カテゴリ検索で「＋ 好きなジャンル」を押すと登録できます。</span>
+  </div>
+  <div class="find-row">
+    <span class="find-label">カテゴリ検索</span>
+    <div class="ac-wrap">
+      <input id="mainCatQuery" placeholder="カテゴリ名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off">
+      <div id="mainCatSuggest" class="ac-list hidden"></div>
+    </div>
+    <button id="mainCatSearch">検索</button>
+  </div>
+  <div id="mainCatResults" class="cat-results hidden"></div>
+  <div class="find-row">
+    <span class="find-label">タグ</span>
+    <input id="mainIncTag" placeholder="含むタグを入力して Enter">
+    <input id="mainExTag" placeholder="除外タグを入力して Enter">
+  </div>
+  <div class="find-row">
+    <span class="find-label"></span>
+    <div id="mainIncTags" class="chips"></div>
+    <div id="mainExTags" class="chips"></div>
+  </div>
+  <div class="find-row">
+    <span class="find-label" title="今の一覧の配信によく付いているタグです。押すと、絞る・除外する・フォローするを選べます">よく付くタグ</span>
+    <div id="topTags" class="chips oneline"></div>
+    <button id="topTagsMore" class="small">もっと</button>
+  </div>
+</div>
+
+<main>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty hidden"></div>
+  <div class="more-wrap"><button id="more" class="hidden">もっと見る</button></div>
+</main>
+
+<!-- はじめの準備・ログイン -->
+<div id="setup" class="overlay hidden">
+  <div class="dialog">
+    <h2>はじめの準備</h2>
+    <div id="setupNoCid" class="hidden">
+      <p>Twitch の Client ID が見つかりません。</p>
+      <ol>
+        <li><a href="#" data-ext="https://dev.twitch.tv/console/apps">dev.twitch.tv のコンソール</a>でアプリを登録します(ログインして使うときは、クライアントのタイプを <b>公開</b> にします)。</li>
+        <li>表示された Client ID を、次のフォルダに <code>client_id.txt</code> という名前で保存します(中身は Client ID だけ)。<br><code id="dataDir"></code></li>
+        <li>トレイのアイコンを右クリックして「終了」し、もう一度起動します。</li>
+      </ol>
+    </div>
+    <div id="setupLogin" class="hidden">
+      <p>Twitch のアカウントでログインしてください。フォロー中のチャンネルを一覧から外すのと、配信の一覧を取るのに使います。</p>
+      <button id="loginBtn" class="primary">Twitch でログイン</button>
+      <div id="loginCode" class="hidden">
+        <p>ブラウザで Twitch のページが開きます。次のコードが表示されていることを確かめて「許可」してください。</p>
+        <div class="code" id="userCode"></div>
+        <p><a href="#" id="reopenLogin">ページが開かないときはここ</a></p>
+        <p class="muted">許可すると、この画面は自動で閉じます。</p>
+      </div>
+      <p id="loginErr" class="error"></p>
+      <p class="muted">ログインせずに使う方法もあります(フォロー中のチャンネルを外す機能と、自分の配信中の判定は使えません)。手順は README の「ログインなしで使う」にあります。</p>
+    </div>
+  </div>
+</div>
+
+<!-- 設定 -->
+<aside id="settings" class="drawer hidden">
+  <div class="drawer-head">
+    <h2>設定</h2>
+    <span id="saved" class="muted"></span>
+    <button id="closeSettings">閉じる</button>
+  </div>
+  <div class="drawer-body">
+    <section>
+      <h3>アカウント</h3>
+      <div id="account"></div>
+    </section>
+
+    <section>
+      <h3>配信の言語</h3>
+      <label><input type="checkbox" data-lang="ja"> 日本語</label>
+      <label><input type="checkbox" data-lang="en"> 英語</label>
+      <label><input type="checkbox" data-lang="zh"> 中国語</label>
+      <div class="row"><span>ほかの言語コード</span><input id="otherLangs" placeholder="例: ko, es(カンマ区切り)"></div>
+    </section>
+
+    <section>
+      <h3>同時視聴者数</h3>
+      <div class="row">
+        <input id="minV" type="number" min="0" class="num"> 人 〜 <input id="maxV" type="number" min="0" class="num"> 人
+      </div>
+      <p class="muted">♥ を付けた配信者は、この範囲の外でも表示します。</p>
+    </section>
+
+    <section>
+      <h3>ジャンル(カテゴリ)</h3>
+      <p class="muted">カテゴリの検索と追加は、メイン画面の「カテゴリ検索」からできます。カテゴリーの除外は「カテゴリー」画面でもできます。</p>
+      <h4>好きなジャンル <span class="muted">(メイン画面の「好きなジャンルで検索」をオンにしたときに使う)</span></h4>
+      <div id="favGames" class="chips"></div>
+      <h4>除外したカテゴリー <span class="muted">(常に出さない。新しく入れた順)</span> <span class="muted" id="exGamesCount"></span></h4>
+      <div id="exGames" class="people"></div>
+      <label><input type="checkbox" id="hideNoCat"> カテゴリが未設定の配信を出さない</label>
+    </section>
+
+    <section>
+      <h3>タグ</h3>
+      <h4>このタグのどれかが付いた配信だけ出す <span class="muted">(空なら絞らない)</span></h4>
+      <div id="incTags" class="chips"></div>
+      <h4>このタグが付いた配信は出さない</h4>
+      <div id="exTags" class="chips"></div>
+      <p class="muted">タグの追加は、メイン画面のタグ入力か、一覧のカードにあるタグを押してできます。</p>
+    </section>
+
+    <section>
+      <h3>そのほか</h3>
+      <label><input type="checkbox" id="hideFollowed"> フォロー中のチャンネルを出さない</label>
+      <p id="noLoginFollow" class="muted hidden">ログインなしで使っているあいだは、フォロー中のチャンネルを取れないので、この設定は効きません。</p>
+      <div class="row"><span>取得の間隔 <span class="muted">(上のバーの「自動更新」がオンのとき)</span></span><input id="interval" type="number" min="3" max="180" class="num"> 分</div>
+      <label><input type="checkbox" id="notifyFav"> ♥ の配信者が配信を始めたら通知</label>
+      <label><input type="checkbox" id="notifyNew"> 条件に合う配信者が新しく見つかったら通知(1回の取得で1件にまとめます)</label>
+      <label><input type="checkbox" id="notifyCat"> フォロー中のカテゴリ・タグで、視聴者数の範囲に合う配信が始まったら通知(1回の取得で1件にまとめます)</label>
+      <label><input type="checkbox" id="notifySound"> 通知に音声を付ける(自分で入れた音源を鳴らします)</label>
+      <div class="row"><button id="testNotify">通知のテスト</button><span class="muted">押して通知が出なければ、Windows の通知の設定を確かめてください。</span></div>
+    </section>
+
+    <section>
+      <h3>通知の音源</h3>
+      <div id="soundSlots" class="people"></div>
+      <div class="row"><button id="openSounds">音源のフォルダを開く</button><button id="reloadSounds" class="small">読み直す</button></div>
+      <p class="muted">このアプリに音源は入っていません。鳴らしたい枠の名前で、WAV 形式のファイルをフォルダに入れてください。空の枠は、Windows の通知の音だけになります。</p>
+    </section>
+
+    <section>
+      <h3>履歴を残す期間</h3>
+      <label><input type="radio" name="keep" id="keepDay"> 1 日(24 時間)</label>
+      <label><input type="radio" name="keep" id="keepDays"> 日数を指定 <input id="historyDays" type="number" min="2" max="3650" class="num"> 日</label>
+      <label><input type="radio" name="keep" id="keepForever"> 無期限</label>
+      <p class="muted">24 時間より長く残すときは、Twitch の開発者規約を自分で確かめたうえで選んでください。短くすると、期間を過ぎた記録は次の整理(起動時と 1 時間ごと)で消えます。♥ と非表示の印は消えません。</p>
+      <div class="row"><span>履歴のファイルの大きさ</span><span id="storageInfo" class="muted">-</span></div>
+    </section>
+
+    <section>
+      <h3>見た目</h3>
+      <label><input type="radio" name="theme" id="themeSystem" value="system"> Windows の設定に合わせる</label>
+      <label><input type="radio" name="theme" id="themeLight" value="light"> ライト</label>
+      <label><input type="radio" name="theme" id="themeDark" value="dark"> ダーク</label>
+    </section>
+
+    <section>
+      <h3>自分が配信している間</h3>
+      <label><input type="checkbox" id="liveQuiet"> 通知を止める(音声も鳴らしません)</label>
+      <label><input type="checkbox" id="liveSlow"> 取得の間隔を延ばす</label>
+      <div class="row"><span>延ばしたときの間隔</span><input id="liveInterval" type="number" min="3" max="180" class="num"> 分</div>
+      <p class="muted">ログインしているアカウントが配信中かを、取得のたびに確かめます。配信中に始まった ♥ の配信は、配信を終えたあとも通知しません(一覧には出ます)。</p>
+      <p id="noLoginLive" class="error hidden">ログインなしで使っているあいだは、自分が配信中かを確かめられないので、この設定は効きません。自分の配信中も、通知と取得はふだんどおりです。</p>
+    </section>
+
+    <section id="autostartSection" class="hidden">
+      <h3>Windows の起動時</h3>
+      <label><input type="checkbox" id="autostart"> Windows の起動時に自動で起動する(画面は出さずに、トレイで動きます)</label>
+      <p class="muted">このパソコンの、今の Windows のユーザーにだけ登録します。アプリのフォルダを動かしたときは、次に起動したときに登録先を合わせ直します。</p>
+    </section>
+
+    <section>
+      <div class="fold-head-row">
+        <h3>♥ を付けた配信者 <span class="muted" id="likedCount"></span></h3>
+        <button id="likedToggle">展開</button>
+      </div>
+      <div id="likedList" class="people hidden"></div>
+      <div class="fold-head-row">
+        <h3>非表示にしたチャンネル <span class="muted">(一覧に出しません。新しく入れた順)</span> <span class="muted" id="dislikedCount"></span></h3>
+        <button id="dislikedToggle">展開</button>
+      </div>
+      <div id="dislikedList" class="people hidden"></div>
+    </section>
+
+    <section>
+      <h3>このアプリについて</h3>
+      <p>TStreamerFinder(配信者さがし)<span id="appVersion" class="muted"></span></p>
+      <p class="muted">Twitch の公式 API を使う、Twitch 用の非公式のアプリです。Twitch Interactive, Inc. とは関係がありません。MIT ライセンスで公開しています。</p>
+      <div class="row"><button id="showLicense">ライセンスを表示</button></div>
+    </section>
+  </div>
+</aside>
+
+<!-- ライセンス -->
+<div id="licenses" class="overlay hidden">
+  <div class="dialog wide">
+    <div class="drawer-head">
+      <h2>ライセンス</h2>
+      <button id="licensesClose">閉じる</button>
+    </div>
+    <h4>このアプリ</h4>
+    <pre id="licenseOwn" class="license"></pre>
+    <h4>使っているライブラリ</h4>
+    <pre id="licenseThird" class="license"></pre>
+  </div>
+</div>
+
+<!-- 履歴 -->
+<div id="history" class="overlay hidden">
+  <div class="dialog wide">
+    <div class="drawer-head">
+      <h2 id="hName"></h2>
+      <button id="hClose">閉じる</button>
+    </div>
+    <p class="muted" id="hMeta"></p>
+    <div class="charts">
+      <div><h4>配信を始めた時刻</h4><div id="hHours" class="bars"></div></div>
+      <div><h4>曜日</h4><div id="hDays" class="bars days"></div></div>
+    </div>
+    <h4>配信の記録</h4>
+    <p class="muted">時刻と曜日の集計は、このアプリが起動していて条件の範囲内だったときに見かけた配信から作っています。1回ずつの記録(下の表)は、♥ を付けたか一度開いた配信者だけ、そのあとの分を残します。</p>
+    <div class="table-wrap"><table id="hTable"></table></div>
+  </div>
+</div>
+
+<!-- カテゴリー -->
+<div id="cats" class="overlay hidden">
+  <div class="dialog wide">
+    <div class="drawer-head">
+      <h2>カテゴリー</h2>
+      <button id="catsClose">閉じる</button>
+    </div>
+    <div class="row"><input id="catFindQuery" placeholder="カテゴリ名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off"><button id="catFindBtn">検索</button><div id="catFindSuggest" class="ac-list hidden"></div></div>
+    <div id="catFindResults" class="cat-results"></div>
+    <h4>好きなカテゴリ(フォロー中) <span class="muted">(「探す」で、そのカテゴリ・タグの配信だけを一覧に出します。除外したカテゴリーは一覧に出しません)</span></h4>
+    <div id="followedCats" class="cat-results"></div>
+    <div id="followedTags" class="cat-results"></div>
+    <h4>人気のカテゴリー <span class="muted">(視聴者数の多い順)</span></h4>
+    <div id="topCats" class="cat-results tall"></div>
+    <div class="fold-head-row">
+      <h4>除外したカテゴリー <span class="muted">(一覧に出しません)</span> <span class="muted" id="exCatsCount"></span></h4>
+      <button id="exCatsToggle">展開</button>
+    </div>
+    <div id="excludedCats" class="cat-results hidden"></div>
+  </div>
+</div>
+
+<div id="tagmenu" class="popup hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
