@@ -1,6 +1,6 @@
 [package]
 name = "tstreamerfinder"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Twitch の配信中の一覧から、見たい配信者を探す Windows 用アプリ"
 license = "MIT"
