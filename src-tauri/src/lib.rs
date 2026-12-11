@@ -6,6 +6,7 @@ mod settings;
 mod similar;
 mod twitch;
 mod util;
+mod winstate;
 
 use crate::engine::{emit_status, matches, AppState, Ctx};
 use crate::settings::{Game, Settings};
@@ -65,6 +66,10 @@ fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        // 隠したまま起動したときは、ここで初めて、覚えていた最大化を当てる
+        if let Some(t) = app.try_state::<winstate::Tracker>() {
+            t.apply_maximize(&w);
+        }
         let _ = w.set_focus();
     }
 }
@@ -742,6 +747,9 @@ pub fn run() {
                     "show" => show_main(app),
                     "scan" => st_menu.request_scan(),
                     "quit" => {
+                        if let Some(t) = app.try_state::<winstate::Tracker>() {
+                            t.save();
+                        }
                         log("終了");
                         app.exit(0)
                     }
@@ -759,6 +767,8 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            // 窓の大きさと位置は、前に閉じたときのものに戻す(data/window.json)
+            let tracker = winstate::Tracker::new(&dir);
             // 画面の保存データ(WebView2)も data フォルダの中に置く
             let win = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 // 開発の確認用のビルド(識別子が .test)は、題名で見分けられるようにする
@@ -772,10 +782,13 @@ pub fn run() {
                 .visible(false)
                 .data_directory(dir.join("webview"))
                 .build()?;
+            tracker.restore(&win, start_hidden);
             if !start_hidden {
                 let _ = win.show();
+                tracker.apply_maximize(&win);
                 let _ = win.set_focus();
             }
+            app.manage(tracker);
 
             let h = app.handle().clone();
             let s1 = state.clone();
@@ -784,10 +797,28 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // ×で閉じてもトレイに残す
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+            let tracker = window.try_state::<winstate::Tracker>();
+            match event {
+                // ×で閉じてもトレイに残す
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(t) = &tracker {
+                        t.save();
+                    }
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if let Some(t) = &tracker {
+                        t.update(window);
+                    }
+                }
+                // ほかの窓に切り替えたときにも書いておく(終了の操作を通らずに止まったときのため)
+                WindowEvent::Focused(false) => {
+                    if let Some(t) = &tracker {
+                        t.save();
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

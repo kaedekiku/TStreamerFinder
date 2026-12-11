@@ -213,7 +213,8 @@ function card(it) {
     el("span", { class: "viewers", text: `${it.viewer_count} 人` }),
     el("span", { class: "uptime", text: uptime(it.started_at) }));
 
-  const tags = el("div", { class: "tags" });
+  // カードの高さをそろえるため、タグは2段までしか見せない。入りきらない分も読めるよう、全部を title に入れる
+  const tags = el("div", { class: "tags", title: it.tags.join(" · ") });
   for (const t of it.tags) {
     tags.append(el("span", { class: "tag" + (isFollowedTag(t) ? " followed" : ""), text: t, onclick: (ev) => tagMenu(ev, t) }));
   }
@@ -236,10 +237,10 @@ function card(it) {
   return el("div", { class: "card" + (it.liked ? " liked" : "") },
     thumb,
     el("div", { class: "body" },
-      el("div", { class: "name", title: "Twitch で開く", onclick: open }, it.user_name + " ",
+      el("div", { class: "name", title: `${it.user_name} を Twitch で開く`, onclick: open }, it.user_name + " ",
         it.user_login.toLowerCase() !== it.user_name.toLowerCase() ? el("span", { class: "login", text: it.user_login }) : null),
       el("div", { class: "game" },
-        el("span", { class: "gname", text: it.game_name || "カテゴリなし" }),
+        el("span", { class: "gname", text: it.game_name || "カテゴリなし", title: it.game_name || "" }),
         it.game_id ? el("button", {
           class: "catb" + (isFollowedGame(it.game_id) ? " on" : ""),
           text: isFollowedGame(it.game_id) ? "★" : "☆",
@@ -248,9 +249,13 @@ function card(it) {
         }) : null),
       el("div", { class: "title", text: it.title, title: it.title }),
       tags,
-      it.similar ? el("div", { class: "meta similar", text: it.similar }) : null,
-      metaBits.length ? el("div", { class: "meta", text: metaBits.join(" · ") }) : null,
-      el("div", { class: "actions" }, likeB, ngB, exB, hB)));
+      // どのカードも同じ高さにする(続けて非表示にするとき、ボタンが同じ位置に来るように)。
+      // 中身が無い行も場所だけ取る。「♥ と似ている」の行は、その並べ方のときだけ取る。
+      $("sort").value === "similar" ? el("div", { class: "meta similar", text: it.similar || "", title: it.similar || "" }) : null,
+      el("div", { class: "meta", text: metaBits.join(" · "), title: metaBits.join(" · ") }),
+      el("div", { class: "actions" },
+        el("div", { class: "actions-row" }, likeB, ngB),
+        el("div", { class: "actions-row" }, exB, hB))));
 }
 
 async function setMark(it, mark) {
