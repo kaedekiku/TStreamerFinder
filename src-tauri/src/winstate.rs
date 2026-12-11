@@ -54,10 +54,70 @@ impl WinState {
     }
 }
 
+/// 幅・高さ・左・上。
+type Geom = (u32, u32, i32, i32);
+
+/// 窓から読んだ、その時点の様子。
+#[derive(Clone, Copy, Debug)]
+pub struct Snap {
+    pub minimized: bool,
+    pub visible: bool,
+    pub maximized: bool,
+    pub geom: Option<Geom>,
+}
+
+macro_rules! snap {
+    ($w:expr) => {{
+        let w = $w;
+        Snap {
+            minimized: w.is_minimized().unwrap_or(false),
+            visible: w.is_visible().unwrap_or(true),
+            maximized: w.is_maximized().unwrap_or(false),
+            geom: match (w.inner_size(), w.outer_position()) {
+                (Ok(s), Ok(p)) => Some((s.width, s.height, p.x, p.y)),
+                _ => None,
+            },
+        }
+    }};
+}
+
+#[derive(Default)]
+struct Inner {
+    /// 確かな状態。
+    cur: Option<WinState>,
+    /// 「最大化していない」と知らされたときの、いちばん新しい大きさと位置。
+    /// 最大化する途中には、最大化の大きさが「最大化していない」として知らされることがある。
+    /// だから、次の知らせが来るまでは確かなものとして扱わず、次が「最大化した」なら捨てる。
+    pending: Option<Geom>,
+}
+
+impl Inner {
+    /// いま書き出すとしたら、この値。
+    fn effective(&self) -> Option<WinState> {
+        match (self.cur, self.pending) {
+            (cur, Some(g)) => Some(with_geom(cur.unwrap_or_default(), g)),
+            (cur, None) => cur,
+        }
+    }
+}
+
+fn with_geom(mut st: WinState, (width, height, x, y): Geom) -> WinState {
+    st.width = width;
+    st.height = height;
+    st.x = x;
+    st.y = y;
+    st
+}
+
+/// 最小化の途中に来る値(大きさ 0・位置 -32000)と、壊れた値は使わない。
+fn geom_ok(g: &Geom) -> bool {
+    with_geom(WinState::default(), *g).size_ok() && g.2 > -30000 && g.3 > -30000
+}
+
 /// 今の窓の状態を覚えておく入れ物。app.manage で持たせる。
 pub struct Tracker {
     path: PathBuf,
-    cur: Mutex<Option<WinState>>,
+    inner: Mutex<Inner>,
     dirty: AtomicBool,
     /// 隠したまま起動したので、まだ最大化していない。初めて画面を出すときに最大化する。
     /// 立っているあいだは、窓からの知らせで状態を書き換えない(読み込んだ値を守る)。
@@ -70,23 +130,33 @@ impl Tracker {
         let cur = load(&path);
         Tracker {
             path,
-            cur: Mutex::new(cur),
+            inner: Mutex::new(Inner { cur, pending: None }),
             dirty: AtomicBool::new(false),
             pending_max: AtomicBool::new(false),
         }
     }
 
-    fn get(&self) -> Option<WinState> {
-        *self
-            .cur
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self) -> Option<WinState> {
+        self.lock().effective()
     }
 
     /// 起動したときに、覚えていた大きさと位置を窓に当てる(窓はまだ見せていない)。
     /// 最大化は、窓を見せたあとに apply_maximize でする。
     pub fn restore(&self, win: &WebviewWindow, start_hidden: bool) {
-        let Some(st) = self.get() else { return };
+        let Some(st) = self.get() else {
+            // 記録が無いときは、初めの大きさと位置を覚えておく
+            // (大きさを変えないまま最大化しても、戻る大きさが分かるように)
+            if let Some(g) = snap!(win).geom.filter(geom_ok) {
+                self.lock().cur = Some(with_geom(WinState::default(), g));
+            }
+            return;
+        };
         if !st.size_ok() {
             return;
         }
@@ -123,40 +193,47 @@ impl Tracker {
         }
     }
 
-    /// 窓の大きさか位置が変わったときに呼ぶ。
+    /// 窓の大きさか位置が変わったとき、閉じるとき、ほかの窓に切り替えたときに呼ぶ。
     pub fn update(&self, window: &Window) {
+        self.apply(snap!(window));
+    }
+
+    /// update と同じ。トレイから終了するときに、窓そのものから読む。
+    pub fn update_webview(&self, win: &WebviewWindow) {
+        self.apply(snap!(win));
+    }
+
+    fn apply(&self, snap: Snap) {
         if self.pending_max.load(Ordering::SeqCst) {
             return;
         }
-        // 最小化のあいだは、大きさ 0・位置 -32000 が来るので使わない
-        if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        // 最小化のあいだと、隠しているあいだの値は使わない
+        if snap.minimized || !snap.visible {
             return;
         }
-        let maximized = window.is_maximized().unwrap_or(false);
-        let mut cur = self
-            .cur
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut next = cur.unwrap_or_default();
-        next.maximized = maximized;
-        if !maximized {
-            // 最大化のあいだは、元の大きさと位置を残す(最大化を解いたときに戻る大きさ)
-            if let (Ok(size), Ok(pos)) = (window.inner_size(), window.outer_position()) {
-                let probe = WinState {
-                    width: size.width,
-                    height: size.height,
-                    ..next
-                };
-                if probe.size_ok() && pos.x > -30000 && pos.y > -30000 {
-                    next.width = size.width;
-                    next.height = size.height;
-                    next.x = pos.x;
-                    next.y = pos.y;
-                }
+        let mut inner = self.lock();
+        let before = inner.effective();
+        if snap.maximized {
+            // 最大化のあいだは、元の大きさと位置を残す(最大化を解いたときに戻る大きさ)。
+            // 直前の知らせは、最大化する途中の大きさだったかもしれないので捨てる
+            inner.pending = None;
+            if let Some(cur) = inner.cur.as_mut() {
+                cur.maximized = true;
+            }
+        } else {
+            let Some(g) = snap.geom.filter(geom_ok) else {
+                return;
+            };
+            // 続けて「最大化していない」と知らされたので、前の知らせは確かなものにする
+            if let Some(p) = inner.pending.take() {
+                inner.cur = Some(with_geom(inner.cur.unwrap_or_default(), p));
+            }
+            inner.pending = Some(g);
+            if let Some(cur) = inner.cur.as_mut() {
+                cur.maximized = false;
             }
         }
-        if *cur != Some(next) && next.size_ok() {
-            *cur = Some(next);
+        if inner.effective() != before {
             self.dirty.store(true, Ordering::SeqCst);
         }
     }
@@ -262,7 +339,7 @@ mod tests {
             y: 30,
             maximized: true,
         };
-        *t.cur.lock().unwrap() = Some(want);
+        t.lock().cur = Some(want);
         t.dirty.store(true, Ordering::SeqCst);
         t.save();
         assert_eq!(Tracker::new(&dir).get(), Some(want));
@@ -271,5 +348,99 @@ mod tests {
         assert_eq!(Tracker::new(&dir).get(), None);
         std::fs::write(dir.join(FILE), r#"{"width":10,"height":10}"#).expect("write");
         assert_eq!(Tracker::new(&dir).get(), None);
+    }
+
+    fn tracker(cur: Option<WinState>) -> Tracker {
+        Tracker {
+            path: PathBuf::from("unused-window.json"),
+            inner: Mutex::new(Inner { cur, pending: None }),
+            dirty: AtomicBool::new(false),
+            pending_max: AtomicBool::new(false),
+        }
+    }
+
+    fn normal(geom: Geom) -> Snap {
+        Snap {
+            minimized: false,
+            visible: true,
+            maximized: false,
+            geom: Some(geom),
+        }
+    }
+
+    fn maxed(geom: Geom) -> Snap {
+        Snap {
+            maximized: true,
+            ..normal(geom)
+        }
+    }
+
+    const FULL: Geom = (1920, 1009, -8, -8);
+
+    #[test]
+    fn maximizing_keeps_the_size_from_before() {
+        let t = tracker(Some(st(100, 100, 1280, 820)));
+        // 大きさを変える
+        t.apply(normal((1000, 700, 180, 140)));
+        t.apply(normal((995, 668, 180, 140)));
+        // 最大化する。初めの知らせは、最大化の大きさなのに「最大化していない」と来る
+        t.apply(normal(FULL));
+        t.apply(maxed(FULL));
+        let want = WinState {
+            maximized: true,
+            ..st(180, 140, 995, 668)
+        };
+        assert_eq!(t.get(), Some(want));
+        assert!(t.dirty.load(Ordering::SeqCst));
+        // 閉じるときにもう一度読んでも変わらない
+        t.apply(maxed(FULL));
+        assert_eq!(t.get(), Some(want));
+        // 最大化を解く。初めの知らせが「最大化している」のままでも、次の知らせで戻った大きさになる
+        t.apply(maxed((995, 668, 180, 140)));
+        t.apply(normal((995, 668, 180, 140)));
+        assert_eq!(t.get(), Some(st(180, 140, 995, 668)));
+    }
+
+    #[test]
+    fn first_start_then_maximize_keeps_the_first_size() {
+        // 記録が無い初めての起動。restore が初めの大きさを覚える
+        let t = tracker(Some(st(234, 221, 1280, 820)));
+        t.apply(normal(FULL));
+        t.apply(maxed(FULL));
+        assert_eq!(
+            t.get(),
+            Some(WinState {
+                maximized: true,
+                ..st(234, 221, 1280, 820)
+            })
+        );
+    }
+
+    #[test]
+    fn minimized_hidden_and_broken_values_are_ignored() {
+        let t = tracker(Some(st(100, 100, 1280, 820)));
+        t.apply(Snap {
+            minimized: true,
+            ..normal((160, 28, -32000, -32000))
+        });
+        t.apply(Snap {
+            visible: false,
+            ..normal((900, 600, 5, 5))
+        });
+        t.apply(normal((0, 0, -32000, -32000)));
+        t.apply(Snap {
+            geom: None,
+            ..normal(FULL)
+        });
+        assert_eq!(t.get(), Some(st(100, 100, 1280, 820)));
+        assert!(!t.dirty.load(Ordering::SeqCst));
+        // 隠したまま起動して、最大化を持ち越しているあいだも書き換えない
+        t.pending_max.store(true, Ordering::SeqCst);
+        t.apply(normal((900, 600, 5, 5)));
+        assert_eq!(t.get(), Some(st(100, 100, 1280, 820)));
+        // 記録が無いところに初めて来た値は、そのまま使う
+        let t = tracker(None);
+        t.apply(normal((900, 600, 5, 5)));
+        assert_eq!(t.get(), Some(st(5, 5, 900, 600)));
     }
 }

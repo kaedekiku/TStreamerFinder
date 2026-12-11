@@ -748,6 +748,9 @@ pub fn run() {
                     "scan" => st_menu.request_scan(),
                     "quit" => {
                         if let Some(t) = app.try_state::<winstate::Tracker>() {
+                            if let Some(w) = app.get_webview_window("main") {
+                                t.update_webview(&w);
+                            }
                             t.save();
                         }
                         log("終了");
@@ -802,6 +805,7 @@ pub fn run() {
                 // ×で閉じてもトレイに残す
                 WindowEvent::CloseRequested { api, .. } => {
                     if let Some(t) = &tracker {
+                        t.update(window);
                         t.save();
                     }
                     let _ = window.hide();
@@ -815,6 +819,7 @@ pub fn run() {
                 // ほかの窓に切り替えたときにも書いておく(終了の操作を通らずに止まったときのため)
                 WindowEvent::Focused(false) => {
                     if let Some(t) = &tracker {
+                        t.update(window);
                         t.save();
                     }
                 }
