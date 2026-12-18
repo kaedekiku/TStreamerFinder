@@ -324,10 +324,12 @@ impl Db {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = c.execute(
+        if let Err(e) = c.execute(
             "INSERT INTO meta(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             params![k, v],
-        );
+        ) {
+            crate::util::log(&format!("履歴に {k} を書けませんでした: {e}"));
+        }
     }
 
     /// 1回の取得の結果を記録する。
@@ -800,7 +802,7 @@ impl Db {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = c.execute_batch(&format!(
+        if let Err(e) = c.execute_batch(&format!(
             "DELETE FROM session_games WHERE stream_id IN (
                 SELECT s.stream_id FROM sessions s
                 WHERE s.last_seen < {cutoff}
@@ -809,7 +811,20 @@ impl Db {
                AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.user_id = sessions.user_id AND (c.mark <> 0 OR c.opened_count > 0));
              DELETE FROM channels WHERE last_seen < {cutoff} AND mark = 0 AND opened_count = 0;
              PRAGMA wal_checkpoint(TRUNCATE);"
-        ));
+        )) {
+            crate::util::log(&format!("古い履歴を消せませんでした: {e}"));
+        }
+    }
+
+    /// 履歴の控えを1つのファイルに書き出す(VACUUM INTO)。書き出し先はまだ無いファイルにすること。
+    pub fn backup_to(&self, path: &Path) -> Result<(), String> {
+        let c = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     pub fn counts(&self) -> (i64, i64) {

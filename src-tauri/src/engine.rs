@@ -189,7 +189,9 @@ fn notify_login_lost(state: &AppState) {
     let s = state.settings();
     let hour = chrono::Local::now().hour() as u8;
     let quiet = if s.quiet_start <= s.quiet_end { hour >= s.quiet_start && hour < s.quiet_end } else { hour >= s.quiet_start || hour < s.quiet_end };
-    if quiet && s.quiet_mode == "all" { let _ = state.tw.take_lost(); return; }
+    // 静かにする時間(通知なし)のあいだは、印を残したまま待つ。明けたあとの確認
+    // (1 時間ごと・取得のたび)で通知する。前は印を消していたので、朝になっても知らされなかった。
+    if quiet && s.quiet_mode == "all" { return; }
     if state.tw.take_lost() {
         log("ログインが切れたことを通知しました");
         toast(
@@ -386,7 +388,12 @@ async fn crawl(
         marks: Arc::new(marks.clone()),
         found: Mutex::new(HashMap::new()),
         pages: std::sync::atomic::AtomicU32::new(0),
-        last_publish: Mutex::new(std::time::Instant::now() - Duration::from_secs(10)),
+        // Windows の起動の直後は 10 秒を引けないことがあるので、そのときは今の時刻にする
+        last_publish: Mutex::new(
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .unwrap_or_else(std::time::Instant::now),
+        ),
     });
     let liked = Arc::new(liked.clone());
     let fav_mode = fav_filter_active(s);
@@ -495,9 +502,23 @@ async fn crawl(
 
     // ---- fallback: 従来の全体チェーンを裏で回し、カテゴリ外も拾い切る ----
     if !fav_mode {
-        let st = run_chain(&state.tw, base_query(s), s, &liked, &sink, 5).await?;
-        stopped_early = st.stopped_early;
-        lowest = st.lowest;
+        match run_chain(&state.tw, base_query(s), s, &liked, &sink, 5).await {
+            Ok(st) => {
+                stopped_early = st.stopped_early;
+                lowest = st.lowest;
+            }
+            Err(e) if e == NOT_LOGGED_IN => return Err(e),
+            // 全体の取得が途中で失敗しても、それまでに集めた分があれば、それで記録・通知を続ける
+            Err(e) if !sink
+                .found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty() =>
+            {
+                log(&format!("全体の取得が途中で失敗しました。取れた分で続けます: {e}"));
+            }
+            Err(e) => return Err(e),
+        }
         sink.publish(true);
     } else if sweep_errors > 0 {
         log(&format!(
@@ -827,6 +848,74 @@ pub fn prune_history(state: &AppState, force: bool) {
     }
 }
 
+/// 設定は 7 日分、履歴は 3 日分
+const BACKUP_KEEP_SETTINGS: usize = 7;
+const BACKUP_KEEP_HISTORY: usize = 3;
+
+/// 1 日に 1 回、data\backup に設定と履歴の控えを作る。
+/// 設定が壊れたり、間違えて消したりしたときに、前の日の状態へ戻せるようにする
+/// (除外したカテゴリーなどは、手で入れ直すと手間がかかるため)。
+/// 起動を遅らせないよう、起動時ではなく 1 時間ごとの確認(validate_loop)で作る。
+/// 設定を読めずに始めた起動では作らない(既定の値の起動で、良い控えを古い順に押し出さないように)。
+fn backup_daily(state: &AppState) {
+    if crate::settings::load_failed() {
+        return;
+    }
+    let dir = state.data_dir.join("backup");
+    let day = chrono::Local::now().format("%Y%m%d").to_string();
+    let settings_to = dir.join(format!("settings-{day}.json"));
+    let history_to = dir.join(format!("history-{day}.db"));
+    if settings_to.exists() && history_to.exists() {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log(&format!("控えのフォルダを作れませんでした: {e}"));
+        return;
+    }
+    let settings_from = state.data_dir.join("settings.json");
+    if !settings_to.exists() && settings_from.exists() {
+        if let Err(e) = std::fs::copy(&settings_from, &settings_to) {
+            log(&format!("設定の控えを作れませんでした: {e}"));
+        }
+    }
+    if !history_to.exists() {
+        // 書き出しの途中で止まっても、半端なファイルを控えと取り違えないように、別の名前に書いてから付け替える
+        let tmp = dir.join(format!("history-{day}.db.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        match state.db.backup_to(&tmp) {
+            Ok(()) => {
+                if let Err(e) = std::fs::rename(&tmp, &history_to) {
+                    log(&format!("履歴の控えを作れませんでした: {e}"));
+                }
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                log(&format!("履歴の控えを作れませんでした: {e}"));
+            }
+        }
+    }
+    remove_old_backups(&dir, "settings-", ".json", BACKUP_KEEP_SETTINGS);
+    remove_old_backups(&dir, "history-", ".db", BACKUP_KEEP_HISTORY);
+}
+
+/// 名前が prefix で始まり suffix で終わる控えのうち、新しいほうから keep 個を残して消す。
+/// 名前に日付(YYYYMMDD)が入っているので、名前の順が日付の順になる。
+fn remove_old_backups(dir: &std::path::Path, prefix: &str, suffix: &str, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix) && n.ends_with(suffix))
+        .collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep);
+    for n in names.into_iter().take(extra) {
+        if let Err(e) = std::fs::remove_file(dir.join(&n)) {
+            log(&format!("古い控え {n} を消せませんでした: {e}"));
+        }
+    }
+}
+
 /// Windows の通知を出す。
 /// インストーラーで入れていないアプリは、自分の名前で通知を出しても Windows に表示されないことがあるため、
 /// 送り主を Windows の標準(PowerShell)にして出す。
@@ -1046,6 +1135,7 @@ pub async fn validate_loop(app: AppHandle, state: Arc<AppState>) {
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
         prune_history(&state, true);
+        backup_daily(&state);
         if state.tw.no_login() || state.tw.user().await.is_some() {
             state.tw.validate().await;
             refresh_login_status(&app, &state).await;
@@ -1120,6 +1210,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create test dir");
         dir
+    }
+
+    #[test]
+    fn old_backups_are_removed_by_date_order() {
+        let dir = temp_dir("backup-rotate");
+        for d in ["20261210", "20261211", "20261212", "20261213"] {
+            std::fs::write(dir.join(format!("history-{d}.db")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("settings-20261210.json"), b"{}").unwrap();
+        remove_old_backups(&dir, "history-", ".db", 3);
+        assert!(!dir.join("history-20261210.db").exists(), "いちばん古い控えを消す");
+        for d in ["20261211", "20261212", "20261213"] {
+            assert!(dir.join(format!("history-{d}.db")).exists());
+        }
+        assert!(dir.join("settings-20261210.json").exists(), "ほかの種類の控えには触れない");
+    }
+
+    #[test]
+    fn history_backup_is_a_readable_db() {
+        let dir = temp_dir("backup-db");
+        let db = Db::open(&dir.join("history.db")).expect("open");
+        let out = dir.join("copy.db");
+        db.backup_to(&out).expect("backup");
+        let copy = Db::open(&out).expect("open copy");
+        assert_eq!(copy.counts(), db.counts());
     }
 
     fn stream_in(game_id: &str) -> HelixStream {

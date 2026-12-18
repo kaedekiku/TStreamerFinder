@@ -28,6 +28,8 @@ let browse = null;
 let topCatsCache = null;
 let lastCatFind = null;
 let currentLiveIds = new Set();
+// 「♥ 配信中」の帯を押して、♥ の配信者だけを出しているか
+let likedOnly = false;
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -660,8 +662,11 @@ async function loadStreams(reset) {
     const want = reset ? Math.max(shown, PAGE) : PAGE;
     const offset = reset ? 0 : shown;
     const query = $("q").value.trim();
-    const page = await invoke("get_streams", { sort: $("sort").value, offset, limit: want, query: query || null });
-    currentLiveIds = new Set(page.items.map(x => x.user_id));
+    const page = await invoke("get_streams", { sort: $("sort").value, offset, limit: want, query: query || null, likedOnly });
+    // 続きを読んだときは、前に読んだ分に足す(あとで見るの「配信中」の判定に使う)
+    if (reset) currentLiveIds = new Set();
+    for (const x of page.items) currentLiveIds.add(x.user_id);
+    for (const x of page.liked_live) currentLiveIds.add(x.user_id);
     const note = $("sortNote");
     note.classList.toggle("hidden", !page.no_liked);
     note.textContent = page.no_liked ? "♥ を付けた配信者がまだいないため、「♥ と似ている順」は視聴者が多い順と同じになっています。気に入った配信者に ♡ 好き を押すと、似ている配信者が上に来ます。" : "";
@@ -673,10 +678,14 @@ async function loadStreams(reset) {
       requestAnimationFrame(() => (document.querySelector("main").scrollTop = y));
     }
     for (const it of page.items) grid.append(card(it));
-    const liveLikes = page.items.filter(x => x.liked);
+    // ♥ 配信中の帯は、ページに分ける前の全体から作る(続きを読んでも数が変わらないように)
+    const liveLikes = page.liked_live;
     const fb = $("favoriteLive");
     fb.classList.toggle("hidden", !liveLikes.length);
-    fb.replaceChildren(el("button", { text: `♥ 配信中 ${liveLikes.length}人 (${liveLikes.slice(0, 5).map(x => x.user_name).join("、")}${liveLikes.length > 5 ? "…" : ""})`, onclick: () => { fb.classList.toggle("selected"); document.body.classList.toggle("liked-only", fb.classList.contains("selected")); } }));
+    fb.classList.toggle("selected", likedOnly);
+    fb.replaceChildren(el("button", { text: `♥ 配信中 ${liveLikes.length}人 (${liveLikes.slice(0, 5).map(x => x.user_name).join("、")}${liveLikes.length > 5 ? "…" : ""})`, "aria-pressed": String(likedOnly), title: likedOnly ? "押すと、ほかの配信も出します" : "押すと、♥ の配信者だけを出します", onclick: () => { likedOnly = !likedOnly; shown = 0; loadStreams(true); } }));
+    // ♥ の配信が無くなったら、♥ だけの表示も外す(外す手段が無いまま空の一覧が残らないように)
+    if (likedOnly && !liveLikes.length) { likedOnly = false; fb.classList.remove("selected"); setTimeout(() => { shown = 0; loadStreams(true); }, 0); }
     shown += page.items.length;
     $("count").textContent = `${page.total} 件`;
     $("more").classList.toggle("hidden", shown >= page.total);
@@ -765,7 +774,7 @@ async function bookmark(item) {
 function renderBookmarks() {
   const box = $("bookmarks"); if (!box || !settings) return;
   const rows = [...(settings.bookmarks || [])].sort((a,b) => Number(currentLiveIds.has(b.id)) - Number(currentLiveIds.has(a.id)));
-  box.replaceChildren(...rows.map((b,i) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "動画: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks.splice(i,1);saveNow();renderBookmarks();}}))));
+  box.replaceChildren(...rows.map((b) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "動画: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks = (settings.bookmarks || []).filter(x => !(x.kind === b.kind && x.id === b.id));saveNow();renderBookmarks();}}))));
 }
 
 async function setMark(it, mark) {

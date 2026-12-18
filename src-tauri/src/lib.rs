@@ -49,6 +49,14 @@ struct StreamPage {
     items: Vec<StreamItem>,
     /// 「似ている順」を選んだが ♥ の配信者がいないとき true(画面に案内を出す)
     no_liked: bool,
+    /// 条件に合う配信のうち、♥ の配信者のもの(ページに分ける前の全体から。♥ 配信中の帯に使う)
+    liked_live: Vec<LikedLive>,
+}
+
+#[derive(Serialize)]
+struct LikedLive {
+    user_id: String,
+    user_name: String,
 }
 
 /// 「除外するジャンル」に新しく入ったものに、登録の日時を付ける。
@@ -146,6 +154,7 @@ fn get_streams(
     offset: usize,
     limit: usize,
     query: Option<String>,
+    liked_only: Option<bool>,
 ) -> StreamPage {
     let s = state.settings();
     let marks = state.db.marks();
@@ -196,6 +205,18 @@ fn get_streams(
     }
     let fs = |id: &str| inner.first_seen.get(id).copied().unwrap_or(0);
     let liked = |id: &str| marks.get(id).copied().unwrap_or(0) > 0;
+    let liked_live: Vec<LikedLive> = list
+        .iter()
+        .filter(|st| liked(&st.user_id))
+        .map(|st| LikedLive {
+            user_id: st.user_id.clone(),
+            user_name: st.user_name.clone(),
+        })
+        .collect();
+    // 「♥ 配信中」の帯を押したときは、♥ の配信者だけにする(ページに分ける前に絞る)
+    if liked_only.unwrap_or(false) {
+        list.retain(|st| liked(&st.user_id));
+    }
     let favcat = |st: &twitch::HelixStream| {
         s.followed_games.iter().any(|g| g.id == st.game_id)
             || st
@@ -303,6 +324,7 @@ fn get_streams(
         total,
         items,
         no_liked,
+        liked_live,
     }
 }
 
@@ -861,8 +883,9 @@ async fn search_clips(state: St<'_>, mode: String, query: String, period: Option
     if id.is_empty() {
         if q.is_empty() { return Err("カテゴリかチャンネル名を入力してください".into()); }
         if mode == "channel" {
+            // search_channels は data の配列をそのまま返す(前は ["data"] をもう一度引いていて、必ず空になっていた)
             let found = state.tw.search_channels(q, 20).await?;
-            let arr = found["data"].as_array().cloned().unwrap_or_default();
+            let arr = found.as_array().cloned().unwrap_or_default();
             id = arr.iter().find(|x| str_field(x,"broadcaster_login").eq_ignore_ascii_case(q) || str_field(x,"display_name").eq_ignore_ascii_case(q)).or_else(||arr.first()).map(|x|str_field(x,"id")).unwrap_or_default();
         } else {
             let found = state.tw.search_categories(q).await?;
@@ -1146,7 +1169,7 @@ async fn search_channels_offline(
     let tag_ok = |tags: &[String]| {
         tag.is_empty() || tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
     };
-    let lang_ok = |lang: &str| language.as_deref().map_or(true, |l| l == lang);
+    let lang_ok = |lang: &str| language.as_deref().is_none_or(|l| l == lang);
     // フォロー中かどうかと ♥(カードの表示用)
     let (followed, followed_known) = followed_set(&state).await;
     let marks = state.db.marks();
@@ -1436,6 +1459,36 @@ async fn logout(app: AppHandle, state: St<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// ループを見張る。中でパニックしたら記録し、30 秒待ってから起動し直す
+/// (トレイには残っているのに、取得だけが止まったままにならないように)。
+fn spawn_supervised<F, Fut>(name: &'static str, state: Arc<AppState>, make: F)
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match tauri::async_runtime::spawn(make()).await {
+                Ok(()) => break,
+                Err(e) => {
+                    log(&format!("{name}が止まったので、30 秒後に起動し直します: {e}"));
+                    // 取得の途中で止まると「取得中」の印が残り、以後の取得を断ってしまうので外す
+                    state
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .status
+                        .scanning = false;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+}
+
+/// 画面(WebView2)のディスクキャッシュの上限。320x180 のサムネイルなら 2,000 枚ほど入る。
+const WEBVIEW_DISK_CACHE_BYTES: u64 = 50 * 1024 * 1024;
+
 fn data_dir() -> std::path::PathBuf {
     if let Ok(d) = std::env::var("TSTREAMERFINDER_DATA") {
         return d.into();
@@ -1451,7 +1504,10 @@ pub fn run() {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     util::init_log(&dir);
-    log("起動");
+    // パニックしたら app.log に残す(窓だけのアプリなので、ほかには何も残らない)
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("内部のエラーで処理が止まりました: {info}"));
+    }));
     let start_hidden = std::env::args().any(|a| a == "--hidden");
 
     tauri::Builder::default()
@@ -1465,12 +1521,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             // 自動起動の登録があれば、今の exe の場所に合わせる(2つ目の起動ではここまで来ない)
+            // 「起動」はここで書く。2つ目の起動(すでに動いているとき)はここまで来ないので、
+            // 起動と終了の数が合う。
+            log(&format!("起動 {}", env!("CARGO_PKG_VERSION")));
             #[cfg(feature = "autostart")]
             autostart::sync_path();
             let db = db::Db::open(&dir.join("history.db")).map_err(|e| {
                 log(&format!("履歴を開けません: {e}"));
                 e
             })?;
+            // トレイの「終了」を通らずに止まったかを、次の起動で分かるようにする
+            if db.meta_get("running").as_deref() == Some("1") {
+                log("前回は「終了」を通らずに止まりました(Windows の終了・強制終了・異常終了のどれかです)");
+            }
+            db.meta_set("running", "1");
             let state = Arc::new(AppState {
                 data_dir: dir.clone(),
                 tw: Arc::new(twitch::Twitch::new(&dir)),
@@ -1523,6 +1587,7 @@ pub fn run() {
                             }
                             t.save();
                         }
+                        st_menu.db.meta_set("running", "0");
                         log("終了");
                         app.exit(0)
                     }
@@ -1554,6 +1619,13 @@ pub fn run() {
                 .min_inner_size(760.0, 500.0)
                 .visible(false)
                 .data_directory(dir.join("webview"))
+                // 画像のキャッシュに上限を付ける。ライブのサムネイルは URL を 5 分ごとに変えるので、
+                // 上限が無いと古い画像が数百 MB たまる(実測で 420MB)。
+                // この指定は Tauri の既定の引数を置き換えるので、既定の --disable-features も書く。
+                .additional_browser_args(&format!(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disk-cache-size={}",
+                    WEBVIEW_DISK_CACHE_BYTES
+                ))
                 .build()?;
             tracker.restore(&win, start_hidden);
             if !start_hidden {
@@ -1564,9 +1636,14 @@ pub fn run() {
             app.manage(tracker);
 
             let h = app.handle().clone();
-            let s1 = state.clone();
-            tauri::async_runtime::spawn(engine::scan_loop(h.clone(), s1));
-            tauri::async_runtime::spawn(engine::validate_loop(h, state));
+            let (h1, s1) = (h.clone(), state.clone());
+            spawn_supervised("取得のループ", state.clone(), move || {
+                engine::scan_loop(h1.clone(), s1.clone())
+            });
+            let (h2, s2) = (h, state.clone());
+            spawn_supervised("ログインの確認のループ", state, move || {
+                engine::validate_loop(h2.clone(), s2.clone())
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

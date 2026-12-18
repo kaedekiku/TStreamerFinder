@@ -263,6 +263,17 @@ pub fn load(path: &Path) -> Settings {
 }
 
 pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
+    // 設定を読めずに既定の値で始めた起動では、上書きする前に元のファイルを控えに写す。
+    // 写せなかったときは保存しない(ファイルが一時的に読めなかっただけなら、元の設定が残る)。
+    if load_failed() && path.exists() {
+        let keep = path.with_file_name("settings.broken.json");
+        if !keep.exists() {
+            std::fs::copy(path, &keep).map_err(|e| {
+                format!("設定のファイルを読めなかったので、元の設定を守るため保存しませんでした: {e}")
+            })?;
+            crate::util::log("上書きする前に、元の設定を settings.broken.json に写しました");
+        }
+    }
     let json = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     crate::util::write_atomic(path, json.as_bytes())
 }

@@ -356,6 +356,8 @@ impl Twitch {
                 };
                 self.save_token(&t);
                 *self.token.lock().await = Some(t);
+                // 静かにする時間のあいだに残っていた「ログインが切れました」の印は、もう要らない
+                self.lost.store(false, std::sync::atomic::Ordering::SeqCst);
                 log("ログインしました");
                 return Ok(());
             }
@@ -534,7 +536,9 @@ impl Twitch {
         let cid = self.cid()?.to_string();
         let app_mode = self.no_login();
         let mut refreshed = false;
-        let mut retried_503 = false;
+        // 通信エラーと 5xx は、待ち時間を延ばしながら 2 回までやり直す
+        // (一瞬の切断や Twitch 側の一時的な不調で、その回の取得を丸ごと捨てないように)
+        let mut retries_transient: u64 = 0;
         let mut retries_429 = 0;
         loop {
             let access = if app_mode {
@@ -546,7 +550,7 @@ impl Twitch {
                 }
             };
             self.pace().await;
-            let resp = self
+            let resp = match self
                 .http
                 .get(format!("{}{path}", self.helix_base))
                 .query(query)
@@ -554,7 +558,17 @@ impl Twitch {
                 .bearer_auth(&access)
                 .send()
                 .await
-                .map_err(|e| format!("通信エラー: {}", e.without_url()))?;
+            {
+                Ok(r) => r,
+                Err(e) if retries_transient < 2 => {
+                    retries_transient += 1;
+                    let wait = 2 * retries_transient;
+                    log(&format!("通信エラーのため {wait} 秒後にやり直します ({path}): {}", e.without_url()));
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    continue;
+                }
+                Err(e) => return Err(format!("通信エラー: {}", e.without_url())),
+            };
             self.update_rate(resp.headers());
             let status = resp.status().as_u16();
             match status {
@@ -595,9 +609,11 @@ impl Twitch {
                     log(&format!("呼べる回数の上限に達したので {wait} 秒待ちます"));
                     tokio::time::sleep(Duration::from_secs(wait as u64)).await;
                 }
-                503 if !retried_503 => {
-                    retried_503 = true;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                500..=599 if retries_transient < 2 => {
+                    retries_transient += 1;
+                    let wait = 2 * retries_transient;
+                    log(&format!("Twitch API エラー {status} ({path}) のため {wait} 秒後にやり直します"));
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
                 }
                 _ => {
                     let v: Value = resp.json().await.unwrap_or(Value::Null);
