@@ -40,8 +40,21 @@ function el(tag, attrs = {}, ...kids) {
     else e.setAttribute(k, v);
   }
   for (const c of kids) if (c != null) e.append(c);
+  // 押せる div・span(サムネイル・名前・タグなど)は、キーボードでも選んで押せるようにする
+  if (attrs.onclick && !["button", "a", "input", "select", "summary", "label"].includes(tag) && !e.hasAttribute("tabindex")) {
+    e.setAttribute("tabindex", "0");
+    e.setAttribute("role", "button");
+  }
   return e;
 }
+// role="button" の div・span は、Enter とスペースでも押せる(button 要素と同じ動き)
+document.addEventListener("keydown", (ev) => {
+  const t = ev.target;
+  if ((ev.key === "Enter" || ev.key === " ") && t instanceof HTMLElement && t.getAttribute("role") === "button" && t.tagName !== "BUTTON") {
+    ev.preventDefault();
+    t.click();
+  }
+});
 
 // カードの「…」メニュー。カードは overflow:hidden なので、項目をカード内フローで
 // 展開すると下端・右端で切れる。項目は position:fixed のポップアップにして、
@@ -81,8 +94,21 @@ function moreMenu(...items) {
 document.addEventListener("click", (ev) => {
   if (!ev.target.closest("details.more-menu")) closeMoreMenus(null);
 });
+// Esc では、いちばん手前に開いているものを 1 つだけ閉じる。
+// 順は、タグのメニュー →「…」メニュー → 重ねて開いた画面(履歴・ライセンスなど) → カテゴリーの画面 → 設定。
+// ブラウザの選択は、その画面の処理が閉じる。入力欄の候補は、入力欄の処理が閉じる。
+const ESC_OVERLAYS = [["memoDialog", "memoCancel"], ["history", "hClose"], ["licenses", "licensesClose"], ["raid", "raidClose"], ["cats", "catsClose"]];
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closeMoreMenus(null);
+  if (ev.key !== "Escape" || ev.defaultPrevented) return;
+  if (browserChoiceResolve) return;
+  const shown = (id) => $(id) && !$(id).classList.contains("hidden");
+  if (shown("tagmenu")) { $("tagmenu").classList.add("hidden"); return; }
+  if (document.querySelector("details.more-menu[open]")) { closeMoreMenus(null); return; }
+  for (const [id, closeId] of ESC_OVERLAYS) {
+    if (shown(id)) { $(closeId).click(); return; }
+  }
+  // 設定は「閉じる」と同じく、書きかけの変更を保存してから閉じる
+  if (shown("settings")) $("closeSettings").click();
 });
 // fixed 配置のため、スクロールやウィンドウサイズ変更で位置がずれたら閉じる
 document.addEventListener("scroll", (ev) => {
@@ -895,9 +921,13 @@ function tagMenu(ev, tag) {
     el("button", { text: `「${tag}」が付いた配信だけ出す`, onclick: () => addTag("include_tags", tag) }),
     el("button", { text: `「${tag}」が付いた配信を出さない`, onclick: () => addTag("exclude_tags", tag) }),
     el("button", { text: isFollowedTag(tag) ? `「${tag}」のフォローを外す` : `「${tag}」をフォローする`, onclick: () => { $("tagmenu").classList.add("hidden"); toggleFollowTag(tag); } }));
-  m.style.left = Math.min(ev.clientX, window.innerWidth - 280) + "px";
-  m.style.top = Math.min(ev.clientY, window.innerHeight - 130) + "px";
+  // キーボードで押したときは、押した位置の代わりにタグの位置に出す
+  let x = ev.clientX, y = ev.clientY;
+  if (!x && !y && ev.target instanceof HTMLElement) { const r = ev.target.getBoundingClientRect(); x = r.left; y = r.bottom; }
+  m.style.left = Math.min(x, window.innerWidth - 280) + "px";
+  m.style.top = Math.min(y, window.innerHeight - 130) + "px";
   m.classList.remove("hidden");
+  m.querySelector("button")?.focus();
 }
 document.addEventListener("click", () => $("tagmenu").classList.add("hidden"));
 
@@ -986,7 +1016,10 @@ function attachAutocomplete(input, listEl, onPick) {
     }, 250);
   });
   input.addEventListener("blur", () => setTimeout(hide, 150));
-  input.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  input.addEventListener("keydown", (e) => {
+    // 候補が出ているときは候補だけを閉じる(画面ごと閉じないように)
+    if (e.key === "Escape" && !listEl.classList.contains("hidden")) { e.preventDefault(); hide(); }
+  });
 }
 
 // ---------------- カテゴリー画面 ----------------
