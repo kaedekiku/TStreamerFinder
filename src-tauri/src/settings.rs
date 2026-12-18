@@ -242,24 +242,34 @@ impl Settings {
     }
 }
 
-/// 設定を読む。ファイルが無ければ既定値。
-/// ファイルはあるのに読めない(壊れている)ときは、中身を settings.broken.json に残してから既定値で始める。
-/// そのまま次の保存で上書きすると、元の設定を取り戻せなくなるため。
 /// 設定のファイルが有るのに読めず、既定の値で始めたときに立てる(アプリを終了するまで立てたまま)。
-/// 立っているあいだは、履歴の整理をしない。既定の「1 日」で、長く残す設定だった履歴を消してしまわないため。
+/// 立っているあいだは、設定を保存せず、履歴の整理と控えの作成もしない。
+/// 既定の値で上書きすると元の設定を取り戻せなくなり、既定の「1 日」で長く残す設定だった履歴を消してしまうため。
 static LOAD_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn load_failed() -> bool {
     LOAD_FAILED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// 設定を読む。ファイルが無ければ既定値。
+/// ファイルはあるのに読めないときは、元の中身を settings.broken.json に残してから既定値で始める。
 pub fn load(path: &Path) -> Settings {
     let text = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
         Err(e) => {
+            // ウイルス対策ソフトがつかんでいた、などで読めなかったとき。中身は壊れていないかもしれないので、
+            // 写せるならファイルごと控えに写す。どちらにしても、この起動のあいだは上書きしない
             LOAD_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
-            crate::util::log(&format!("設定を読めませんでした(既定の値で始めます。この起動のあいだ、履歴の整理はしません): {e}"));
+            crate::util::log(&format!(
+                "設定を読めませんでした。既定の値で始め、この起動のあいだは設定を保存せず、履歴の整理もしません: {e}"
+            ));
+            match keep_broken(path, |keep| std::fs::copy(path, keep).map(|_| ())) {
+                Ok(name) => crate::util::log(&format!("元の設定のファイルを {name} に写しました")),
+                Err(e2) => {
+                    crate::util::log(&format!("元の設定のファイルを控えに写せませんでした: {e2}"))
+                }
+            }
             return Settings::default();
         }
     };
@@ -267,32 +277,50 @@ pub fn load(path: &Path) -> Settings {
         Ok(s) => s.normalize(),
         Err(e) => {
             LOAD_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
-            crate::util::log("設定を読み取れなかったので、この起動のあいだ、履歴の整理はしません");
-            let keep = path.with_file_name("settings.broken.json");
-            match std::fs::write(&keep, &text) {
-                Ok(()) => crate::util::log(&format!(
-                    "設定の中身を読み取れませんでした({e})。元の中身を settings.broken.json に残し、既定の値で始めます"
-                )),
-                Err(e2) => crate::util::log(&format!("設定の中身を読み取れず({e})、控えも残せませんでした: {e2}")),
+            crate::util::log(&format!(
+                "設定の中身を読み取れませんでした({e})。既定の値で始め、この起動のあいだは設定を保存せず、履歴の整理もしません"
+            ));
+            match keep_broken(path, |keep| std::fs::write(keep, &text)) {
+                Ok(name) => crate::util::log(&format!("元の中身を {name} に残しました")),
+                Err(e2) => crate::util::log(&format!("元の中身を控えに残せませんでした: {e2}")),
             }
             Settings::default()
         }
     }
 }
 
+/// 読めなかった設定の控えを、settings.broken.json に残す。前の控えがあるときは上書きせず、
+/// settings.broken-日時.json に残す(前の控えのほうが、取り戻したい中身かもしれないため)。
+/// 残したファイルの名前を返す。
+fn keep_broken(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<String, String> {
+    let mut keep = path.with_file_name("settings.broken.json");
+    if keep.exists() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        keep = path.with_file_name(format!("settings.broken-{stamp}.json"));
+    }
+    write(&keep).map_err(|e| e.to_string())?;
+    Ok(keep
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
+/// 設定を読めなかった起動で、保存を断るときの文。画面のトーストにそのまま出る。
+const NOT_SAVED_AFTER_LOAD_FAILURE: &str = "起動したときに設定のファイル(settings.json)を読めなかったので、元の設定を守るため、この起動のあいだは設定を保存しません。アプリを起動し直してください";
+
+/// 設定を保存する。呼ぶ側は、設定のロックを握ったまま呼ぶ(保存が重なって、片方の変更が消えないように)。
 pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
-    // 設定を読めずに既定の値で始めた起動では、上書きする前に元のファイルを控えに写す。
-    // 写せなかったときは保存しない(ファイルが一時的に読めなかっただけなら、元の設定が残る)。
-    if load_failed() && path.exists() {
-        let keep = path.with_file_name("settings.broken.json");
-        if !keep.exists() {
-            std::fs::copy(path, &keep).map_err(|e| {
-                format!(
-                    "設定のファイルを読めなかったので、元の設定を守るため保存しませんでした: {e}"
-                )
-            })?;
-            crate::util::log("上書きする前に、元の設定を settings.broken.json に写しました");
-        }
+    save_unless_load_failed(path, s, load_failed())
+}
+
+fn save_unless_load_failed(path: &Path, s: &Settings, failed: bool) -> Result<(), String> {
+    // 読めなかったのが一時的なことでも、中身が壊れていたのでも、既定の値で上書きすると
+    // 除外したカテゴリーなどが消えてしまう。控えは読み込みのときに残してある
+    if failed {
+        return Err(NOT_SAVED_AFTER_LOAD_FAILURE.into());
     }
     let json = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     crate::util::write_atomic(path, json.as_bytes())
@@ -466,5 +494,68 @@ mod tests {
         assert!(load_failed());
         let kept = std::fs::read_to_string(dir.join("settings.broken.json")).expect("kept copy");
         assert!(kept.contains("365"));
+    }
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-data")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    #[test]
+    fn unreadable_settings_file_also_counts_as_load_failure() {
+        // 読み取りそのものが失敗する場合(ここではファイルの代わりにフォルダを置く)も、既定の値で始めて保存を止める
+        let dir = test_dir("settings-unreadable");
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&path).expect("dir in place of file");
+        let s = load(&path);
+        assert_eq!(s.history_days, 1);
+        assert!(load_failed());
+    }
+
+    #[test]
+    fn save_is_refused_after_load_failure_and_file_is_kept() {
+        let dir = test_dir("settings-refuse");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{\"history_days\": 365}").expect("write");
+        let err = save_unless_load_failed(&path, &Settings::default(), true).unwrap_err();
+        assert!(err.contains("保存しません"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"history_days\": 365}",
+            "元のファイルはそのまま"
+        );
+        // 読めた起動では、いつもどおり保存する
+        save_unless_load_failed(&path, &Settings::default(), false).expect("save");
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"history_days\": 1"));
+    }
+
+    #[test]
+    fn earlier_broken_copy_is_not_overwritten() {
+        let dir = test_dir("settings-broken-twice");
+        let path = dir.join("settings.json");
+        std::fs::write(dir.join("settings.broken.json"), "前の控え").expect("write");
+        std::fs::write(&path, "{ 今回も壊れた 777").expect("write");
+        let _ = load(&path);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.broken.json")).unwrap(),
+            "前の控え"
+        );
+        let newer: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("settings.broken-") && n.ends_with(".json"))
+            .collect();
+        assert_eq!(newer.len(), 1, "{newer:?}");
+        assert!(std::fs::read_to_string(dir.join(&newer[0]))
+            .unwrap()
+            .contains("777"));
     }
 }

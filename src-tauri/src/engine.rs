@@ -66,6 +66,17 @@ pub struct Inner {
     pub last_prune: i64,
     /// 取得の失敗が続いた回数(ログイン切れは除く)。成功で 0 に戻す。
     pub fail_streak: u32,
+    /// 一覧のランダム順の種。取得を始めるたびに変える(0 はまだ決めていない)。
+    pub shuffle_seed: u64,
+}
+
+/// ランダム順の新しい種(0 にはしない)。
+pub fn new_shuffle_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    (nanos ^ 0x5851_f42d_4c95_7f2d) | 1
 }
 
 pub struct AppState {
@@ -563,6 +574,7 @@ pub async fn run_scan(app: &AppHandle, state: &Arc<AppState>) {
             return;
         }
         inner.status.scanning = true;
+        inner.shuffle_seed = new_shuffle_seed();
         inner.status.pages = 0;
         inner.status.kept = 0;
         inner.status.last_error.clear();
@@ -883,6 +895,11 @@ fn backup_daily(state: &AppState) {
     }
     let settings_from = state.data_dir.join("settings.json");
     if !settings_to.exists() && settings_from.exists() {
+        // 写しているあいだに設定の保存が重なると、置き換えが失敗することがあるので、設定のロックを握って写す
+        let _saving = state
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(e) = std::fs::copy(&settings_from, &settings_to) {
             log(&format!("設定の控えを作れませんでした: {e}"));
         }

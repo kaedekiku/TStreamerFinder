@@ -64,7 +64,11 @@ function moreMenu(...items) {
   const menu = el("details", { class: "more-menu" }, el("summary", { text: "…", title: "その他の操作" }), pop);
   for (const b of pop.querySelectorAll("button")) b.addEventListener("click", () => { menu.open = false; });
   menu.addEventListener("toggle", () => {
-    if (!menu.open) return;
+    if (!menu.open) {
+      // 開いているあいだに見送った一覧の作り直しを、閉じたあとで行う
+      if (reloadAfterMenu) { reloadAfterMenu = false; scheduleReload(); }
+      return;
+    }
     closeMoreMenus(menu);
     const anchor = menu.querySelector("summary").getBoundingClientRect();
     const pos = menuPosition(anchor, { width: pop.offsetWidth, height: pop.offsetHeight },
@@ -95,7 +99,21 @@ function toast(msg, action) {
   }
   t.classList.remove("hidden");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.add("hidden"), action ? 7000 : 2500);
+  // 長い知らせ(失敗の理由など)は、読み終わるまで出しておく
+  const ms = action ? 7000 : Math.min(10000, Math.max(2500, msg.length * 100));
+  toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+// 画面からの命令。失敗したら理由をトーストで知らせて FAILED を返す(呼んだ側は、成功したときの知らせを出さずに戻る)。
+// 命令によっては成功しても null を返すので、失敗は null ではなく FAILED で見分ける。
+const FAILED = Symbol("failed");
+async function safeInvoke(command, args, failLabel) {
+  try {
+    return await invoke(command, args);
+  } catch (e) {
+    toast(failLabel ? `${failLabel}: ${e}` : String(e));
+    return FAILED;
+  }
 }
 
 // 配信・ビデオ・クリップを開く前のブラウザ選択。
@@ -267,7 +285,7 @@ function videoCard(v) {
     text: "✕ チャンネルを非表示",
     title: "このチャンネルを今後一覧に出しません(設定から戻せます)",
     onclick: async () => {
-      await setMark({ user_id: v.user_id, user_login: v.user_login, user_name: v.user_name, game_id: v.game_id, game_name: v.game_name, tags: null }, -1);
+      if (!await setMark({ user_id: v.user_id, user_login: v.user_login, user_name: v.user_name, game_id: v.game_id, game_name: v.game_name, tags: null }, -1)) return;
       for (const c of [...$("vodGrid").children]) if (c.dataset.userId === v.user_id) c.remove();
     },
   });
@@ -276,7 +294,7 @@ function videoCard(v) {
         text: "カテゴリーを除外",
         title: `カテゴリー「${v.game_name}」を今後一覧に出しません(設定から戻せます)`,
         onclick: async () => {
-          await excludeGame(v.game_id, v.game_name);
+          if (!await excludeGame(v.game_id, v.game_name)) return;
           for (const c of [...$("vodGrid").children]) if (c.dataset.gameId === v.game_id) c.remove();
         },
       })
@@ -655,11 +673,22 @@ function renderPresets() {
 
 // ---------------- 一覧 ----------------
 
+// 一覧に出せる件数の上限。取ってきた一覧(page.max_shown)の値に合わせる
+let maxShown = 1000;
+// 作り直しの途中に、もう一度作り直す必要が出たか(終わったあとに作り直す)
+let reloadPending = false;
+
 async function loadStreams(reset) {
-  if (loading) return;
+  if (loading) {
+    // 前は捨てていたので、取得の途中経過や並べ方の変更が、次の作り直しまで反映されなかった
+    if (reset) reloadPending = true;
+    return;
+  }
+  // 作り直すときは、今出ている件数まで取る(前は 200 件で切れ、作り直すたびに後ろが消えた)
+  const want = reset ? Math.min(Math.max(shown, PAGE), maxShown) : Math.min(PAGE, maxShown - shown);
+  if (want <= 0) return;
   loading = true;
   try {
-    const want = reset ? Math.max(shown, PAGE) : PAGE;
     const offset = reset ? 0 : shown;
     const query = $("q").value.trim();
     const page = await invoke("get_streams", { sort: $("sort").value, offset, limit: want, query: query || null, likedOnly });
@@ -687,8 +716,10 @@ async function loadStreams(reset) {
     // ♥ の配信が無くなったら、♥ だけの表示も外す(外す手段が無いまま空の一覧が残らないように)
     if (likedOnly && !liveLikes.length) { likedOnly = false; fb.classList.remove("selected"); setTimeout(() => { shown = 0; loadStreams(true); }, 0); }
     shown += page.items.length;
-    $("count").textContent = `${page.total} 件`;
-    $("more").classList.toggle("hidden", shown >= page.total);
+    if (page.max_shown) maxShown = page.max_shown;
+    const capped = page.total > maxShown && shown >= maxShown;
+    $("count").textContent = capped ? `${page.total} 件(先頭の ${maxShown} 件を表示)` : `${page.total} 件`;
+    $("more").classList.toggle("hidden", shown >= page.total || shown >= maxShown);
     const empty = $("empty");
     if (page.total === 0) {
       empty.classList.remove("hidden");
@@ -702,7 +733,33 @@ async function loadStreams(reset) {
     toast(String(e));
   } finally {
     loading = false;
+    if (reloadPending) {
+      reloadPending = false;
+      scheduleReload(0);
+    }
   }
+}
+
+// 取得の途中経過などで一覧を作り直す。続けて届いたものはまとめて、多くても 3 秒に 1 回にする。
+// 「…」メニューが開いているあいだは作り直さず、閉じてから作り直す(押そうとした項目が消えないように)。
+let reloadTimer = null;
+let reloadFirstAt = 0;
+let reloadAfterMenu = false;
+function scheduleReload(delay = 300) {
+  const now = Date.now();
+  if (!reloadFirstAt) reloadFirstAt = now;
+  const wait = Math.max(0, Math.min(delay, reloadFirstAt + 3000 - now));
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    reloadFirstAt = 0;
+    if ($("grid").querySelector("details.more-menu[open]")) { reloadAfterMenu = true; return; }
+    loadStreams(true);
+  }, wait);
+}
+
+// 1 分ごとに、作り直さずに配信時間の文字だけを差し替える
+function refreshTimes() {
+  for (const u of $("grid").querySelectorAll(".uptime[data-started]")) u.textContent = uptime(u.dataset.started);
 }
 
 function card(it) {
@@ -719,7 +776,7 @@ function card(it) {
     img,
     badges,
     el("span", { class: "viewers", text: `${it.viewer_count} 人` }),
-    el("span", { class: "uptime", text: uptime(it.started_at) }));
+    el("span", { class: "uptime", "data-started": it.started_at, text: uptime(it.started_at) }));
 
   // カードの高さをそろえるため、タグは2段までしか見せない。入りきらない分も読めるよう、全部を title に入れる
   const tags = el("div", { class: "tags", title: it.tags.join(" · ") });
@@ -769,7 +826,9 @@ async function bookmark(item) {
   settings.bookmarks = settings.bookmarks || [];
   if (settings.bookmarks.some(x => x.kind === item.kind && x.id === item.id)) { toast("あとで見るに登録済みです"); return; }
   settings.bookmarks.push(item);
-  await saveNow(); renderBookmarks(); toast("あとで見るに保存しました");
+  const ok = await saveNow();
+  renderBookmarks();
+  if (ok) toast("あとで見るに保存しました");
 }
 function renderBookmarks() {
   const box = $("bookmarks"); if (!box || !settings) return;
@@ -777,24 +836,31 @@ function renderBookmarks() {
   box.replaceChildren(...rows.map((b) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "動画: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks = (settings.bookmarks || []).filter(x => !(x.kind === b.kind && x.id === b.id));saveNow();renderBookmarks();}}))));
 }
 
+// ♥・非表示を付ける・外す。できたら true を返す(失敗したときは理由を知らせる)。
 async function setMark(it, mark) {
-  // カードから押したときは、その配信のジャンルとタグも残す(「♥ と似ている順」の材料)
-  await invoke("set_mark", {
+  // カードから押したときは、その配信のカテゴリとタグも残す(「♥ と似ている順」の材料)
+  const r = await safeInvoke("set_mark", {
     userId: it.user_id, login: it.user_login, name: it.user_name, mark,
     gameId: it.game_id ?? null, gameName: it.game_name ?? null, tags: it.tags ?? null,
-  });
+  }, "変更できませんでした");
+  if (r === FAILED) return false;
   if (mark < 0) {
     toast(`${it.user_name} を非表示にしました`, { label: "設定で確認", onClick: () => openSettingsAt("disliked", it.user_id) });
   } else {
     toast(mark > 0 ? `${it.user_name} を ♥ にしました` : `${it.user_name} の ♥ を外しました`);
   }
   if (!$("settings").classList.contains("hidden")) renderPeople();
+  return true;
 }
 
+// カテゴリーを除外する。できたら true を返す(失敗したときは理由を知らせる)。
 async function excludeGame(id, name) {
-  settings = await invoke("exclude_game", { id, name });
+  const s = await safeInvoke("exclude_game", { id, name }, "除外できませんでした");
+  if (s === FAILED) return false;
+  settings = s;
   toast(`カテゴリー「${name}」を除外しました`, { label: "設定で確認", onClick: () => openSettingsAt("exgames", id) });
   renderSettings();
+  return true;
 }
 
 // 設定を開いて、除外したカテゴリー・非表示にしたチャンネルの一覧の該当する行まで送り、光らせる(そこから戻せる)
@@ -840,8 +906,12 @@ function addTag(key, tag) {
   if (!settings[key].some((t) => t.toLowerCase() === tag.toLowerCase())) settings[key].push(tag);
   const other = key === "include_tags" ? "exclude_tags" : "include_tags";
   settings[other] = settings[other].filter((t) => t.toLowerCase() !== tag.toLowerCase());
-  saveNow();
-  toast(key === "include_tags" ? `タグ「${tag}」で絞りました` : `タグ「${tag}」を除外しました`);
+  saveThenToast(key === "include_tags" ? `タグ「${tag}」で絞りました` : `タグ「${tag}」を除外しました`);
+}
+
+// 設定を保存し、保存できたときだけ知らせを出す(保存できなかったときは、saveNow が理由を知らせる)
+async function saveThenToast(msg, action) {
+  if (await saveNow()) toast(msg, action);
 }
 
 // ---------------- カテゴリ・タグのフォロー ----------------
@@ -851,26 +921,24 @@ function toggleFollowGame(game) {
   const i = settings.followed_games.findIndex((g) => g.id === game.id);
   if (i >= 0) {
     settings.followed_games.splice(i, 1);
-    toast(`「${game.name}」のフォローを外しました`);
+    saveThenToast(`「${game.name}」のフォローを外しました`);
   } else {
     settings.followed_games.push({ id: game.id, name: game.name });
     // フォローと除外は両立させない。
     settings.excluded_games = settings.excluded_games.filter((g) => g.id !== game.id);
-    toast(`「${game.name}」をフォローしました`);
+    saveThenToast(`「${game.name}」をフォローしました`);
   }
-  saveNow();
 }
 
 function toggleFollowTag(tag) {
   const i = settings.followed_tags.findIndex((t) => t.toLowerCase() === tag.toLowerCase());
   if (i >= 0) {
     settings.followed_tags.splice(i, 1);
-    toast(`タグ「${tag}」のフォローを外しました`);
+    saveThenToast(`タグ「${tag}」のフォローを外しました`);
   } else {
     settings.followed_tags.push(tag);
-    toast(`タグ「${tag}」をフォローしました`);
+    saveThenToast(`タグ「${tag}」をフォローしました`);
   }
-  saveNow();
 }
 
 // カテゴリーの除外の登録・解除。登録すると、そのカテゴリの配信は一覧に出なくなる。
@@ -880,14 +948,13 @@ function toggleExcludeGame(game) {
   const i = settings.excluded_games.findIndex((g) => g.id === game.id);
   if (i >= 0) {
     settings.excluded_games.splice(i, 1);
-    toast(`カテゴリー「${game.name}」の除外を外しました`);
+    saveThenToast(`カテゴリー「${game.name}」の除外を外しました`);
   } else {
     settings.excluded_games.push({ id: game.id, name: game.name });
     settings.followed_games = settings.followed_games.filter((g) => g.id !== game.id);
-    toast(`カテゴリー「${game.name}」を除外しました(一覧に出しません)`,
+    saveThenToast(`カテゴリー「${game.name}」を除外しました(一覧に出しません)`,
       { label: "設定で確認", onClick: () => { $("cats").classList.add("hidden"); openSettingsAt("exgames", game.id); } });
   }
-  saveNow();
 }
 
 
@@ -1178,7 +1245,7 @@ function renderAccount() {
       el("p", { class: "muted", text: "ログインして使うときは、アプリを終了して client_secret.txt を data フォルダから出し、client_id.txt を「公開」タイプのアプリの Client ID にしてから起動します。" }));
   } else if (status.logged_in) {
     a.replaceChildren(el("span", { text: `${status.login} でログイン中  ` }),
-      el("button", { text: "ログアウト", onclick: async () => { await invoke("logout"); } }));
+      el("button", { text: "ログアウト", onclick: () => safeInvoke("logout", {}, "ログアウトできませんでした") }));
   } else {
     a.replaceChildren(el("span", { text: "ログインしていません" }));
   }
@@ -1248,8 +1315,7 @@ function renderExGames() {
         addedLabel(g.added_at),
         el("button", { text: "戻す", title: "除外をやめて、このカテゴリーの配信を一覧に出します", onclick: () => {
           s.excluded_games = s.excluded_games.filter((x) => x.id !== g.id);
-          toast(`カテゴリー「${g.name}」の除外を外しました`);
-          saveNow();
+          saveThenToast(`カテゴリー「${g.name}」の除外を外しました`);
         } })))
     : [el("span", { class: "muted", text: "まだありません(カードの「カテゴリーを除外」で入ります)" })]));
 }
@@ -1282,23 +1348,32 @@ function readForm() {
   s.live_interval_min = parseInt($("liveInterval").value, 10) || 30;
 }
 
+// 設定を保存する。保存できたら true を返す。
+// 保存できなかったときは理由を知らせ、画面の設定を保存されている中身に戻す(保存していない変更が、効いているように見えないように)。
 async function saveNow() {
   clearTimeout(saveTimer);
+  saveTimer = null;
+  let ok = true;
   try {
     settings = await invoke("save_settings", { settings });
-    renderSettings();
-    renderMainCatResults();
-    if (!$("cats").classList.contains("hidden")) {
-      renderFollowed();
-      renderTopCats();
-      renderCatFind();
-      renderExcludedCats();
-    }
+  } catch (e) {
+    ok = false;
+    toast("保存できませんでした: " + e);
+    try { settings = await invoke("get_settings"); } catch (e2) { warn(e2); }
+  }
+  renderSettings();
+  renderMainCatResults();
+  if (!$("cats").classList.contains("hidden")) {
+    renderFollowed();
+    renderTopCats();
+    renderCatFind();
+    renderExcludedCats();
+  }
+  if (ok) {
     $("saved").textContent = "保存しました";
     setTimeout(() => ($("saved").textContent = ""), 1500);
-  } catch (e) {
-    toast("保存できませんでした: " + e);
   }
+  return ok;
 }
 function saveSoon() {
   readForm();
@@ -1315,7 +1390,7 @@ $("presetSave").addEventListener("click", () => {
   settings.presets = settings.presets || [];
   const preset = { name, min_viewers: settings.min_viewers, max_viewers: settings.max_viewers, languages: [...settings.languages], fav_only: settings.fav_only, include_tags: [...settings.include_tags], exclude_tags: [...settings.exclude_tags], sort: $("sort").value };
   const i = settings.presets.findIndex(p => p.name === name); if (i >= 0) settings.presets[i] = preset; else settings.presets.push(preset);
-  $("presetName").value = ""; saveNow(); toast(`「${name}」を保存しました`);
+  $("presetName").value = ""; saveThenToast(`「${name}」を保存しました`);
 });
 $("presetSelect").addEventListener("change", () => { const p = settings.presets?.[Number($("presetSelect").value)]; if (!p) return; Object.assign(settings, { min_viewers:p.min_viewers, max_viewers:p.max_viewers, languages:p.languages, fav_only:p.fav_only, include_tags:p.include_tags, exclude_tags:p.exclude_tags }); $("sort").value = p.sort || "recommended"; renderSettings(); saveNow(); });
 $("presetDelete").addEventListener("click", () => { const i = Number($("presetSelect").value); if (!settings.presets || !settings.presets[i]) return; settings.presets.splice(i, 1); saveNow(); });
@@ -1407,8 +1482,9 @@ async function renderStorage() {
 for (const cb of document.querySelectorAll("[data-lang]")) cb.addEventListener("change", () => { readForm(); saveNow(); });
 
 async function renderPeople() {
-  const liked = await invoke("list_marked", { mark: 1 });
-  const ng = await invoke("list_marked", { mark: -1 });
+  const liked = await safeInvoke("list_marked", { mark: 1 }, "♥ の配信者の一覧を読めませんでした");
+  const ng = await safeInvoke("list_marked", { mark: -1 }, "非表示にしたチャンネルの一覧を読めませんでした");
+  if (liked === FAILED || ng === FAILED) return;
   for (const c of liked) {
     try { const h = await invoke("channel_history", {userId:c.user_id}); const peak = (h.hours||[]).reduce((best,n,i,a)=>n>a[best]?i:best,0); c.usual = (h.hours||[]).reduce((a,b)=>a+b,0)>=5 ? `次はいつ頃: ${peak}時台` : "次はいつ頃: まだ傾向なし"; } catch (_) { c.usual = ""; }
   }
@@ -1418,8 +1494,8 @@ async function renderPeople() {
     addedLabel(c.marked_at),
     el("button", { text: "履歴", onclick: () => openHistory(c.user_id) }),
     el("button", { text: label, onclick: async () => {
-      await invoke("set_mark", { userId: c.user_id, login: c.login, name: c.name, mark });
-      renderPeople();
+      const r = await safeInvoke("set_mark", { userId: c.user_id, login: c.login, name: c.name, mark }, "変更できませんでした");
+      if (r !== FAILED) renderPeople();
     } }));
   $("likedList").replaceChildren(...(liked.length ? liked.map((c) => row(c, "♥ を外す", 0)) : [el("span", { class: "muted", text: "まだいません" })]));
   $("dislikedList").replaceChildren(...(ng.length ? ng.map((c) => row(c, "戻す", 0)) : [el("span", { class: "muted", text: "まだいません" })]));
@@ -1444,7 +1520,10 @@ $("openSettings").addEventListener("click", () => {
   renderAbout();
   renderAutostart();
 });
-$("testNotify").addEventListener("click", () => { invoke("test_notification"); toast("通知を送りました"); });
+$("testNotify").addEventListener("click", async () => {
+  // 送り終わってから知らせる(送れなかったときは理由を出す)
+  if (await safeInvoke("test_notification", {}, "通知を送れませんでした") !== FAILED) toast("通知を送りました");
+});
 $("closeSettings").addEventListener("click", () => {
   if (saveTimer) { readForm(); saveNow(); }
   $("settings").classList.add("hidden");
@@ -1453,7 +1532,8 @@ $("closeSettings").addEventListener("click", () => {
 // ---------------- 履歴 ----------------
 
 async function openHistory(userId) {
-  const h = await invoke("channel_history", { userId });
+  const h = await safeInvoke("channel_history", { userId }, "履歴を読めませんでした");
+  if (h === FAILED) return;
   const c = h.channel;
   $("hName").textContent = c ? `${c.name} の履歴` : "履歴";
   $("hMeta").textContent = c
@@ -1546,14 +1626,15 @@ $("topTagsMore").addEventListener("click", () => {
   $("topTagsMore").textContent = topTagsOpen ? "閉じる" : "もっと";
   loadTopTags();
 });
-$("refresh").addEventListener("click", () => invoke("scan_now"));
+$("refresh").addEventListener("click", () => safeInvoke("scan_now", {}, "更新を始められませんでした"));
 // 自動更新(決まった間隔での取得)のオン・オフ。オフのあいだは「更新」を押したときだけ取得する。
 $("autoScan").addEventListener("change", async () => {
   if (!settings) return;
   settings.auto_scan = $("autoScan").checked;
-  await saveNow();
+  // 保存できなかったときは、saveNow が理由を知らせ、切り替えを元に戻す
+  const ok = await saveNow();
   renderStatus();
-  toast(settings.auto_scan ? "自動更新をオンにしました(すぐに1回取得します)" : "自動更新をオフにしました。「更新」を押したときだけ取得します");
+  if (ok) toast(settings.auto_scan ? "自動更新をオンにしました(すぐに1回取得します)" : "自動更新をオフにしました。「更新」を押したときだけ取得します");
 });
 $("more").addEventListener("click", () => loadStreams(false));
 document.querySelector("main").addEventListener("scroll", (e) => {
@@ -1577,8 +1658,9 @@ document.querySelector("main").addEventListener("scroll", (e) => {
   await listen("streams-updated", () => {
     if (!settings) return;
     renderSummary();
-    loadStreams(true);
-    // 取得中は何度も届くので、タグ候補は少し間を置いてまとめて取り直す
+    // 取得中は何度も届くので、一覧はまとめて作り直す
+    scheduleReload();
+    // タグ候補も、少し間を置いてまとめて取り直す
     clearTimeout(loadTopTags.timer);
     loadTopTags.timer = setTimeout(loadTopTags, 1500);
   });
@@ -1593,8 +1675,9 @@ document.querySelector("main").addEventListener("scroll", (e) => {
   loadStreams(true);
   loadTopTags();
   renderAutostart();
-  // 配信時間と「○分前」の表示を1分ごとに更新
-  setInterval(() => { if (!document.hidden) { renderStatus(); loadStreams(true); } }, 60000);
+  // 配信時間と「○分前」の表示を1分ごとに更新する。一覧は作り直さず、文字だけを差し替える
+  // (前は 1 分ごとに全部のカードを作り直していて、開いている「…」メニューが閉じた)
+  setInterval(() => { if (!document.hidden) { renderStatus(); refreshTimes(); } }, 60000);
 })();
 
 document.querySelectorAll(".drawer-nav button").forEach(b=>b.addEventListener("click",()=>{const t=$(b.dataset.goto); if(t) t.scrollIntoView({behavior:"smooth",block:"start"});}));

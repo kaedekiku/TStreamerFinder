@@ -51,6 +51,27 @@ struct StreamPage {
     no_liked: bool,
     /// 条件に合う配信のうち、♥ の配信者のもの(ページに分ける前の全体から。♥ 配信中の帯に使う)
     liked_live: Vec<LikedLive>,
+    /// 一覧に出せる件数の上限(画面の「もっと見る」と作り直しの件数も、これに合わせる)
+    max_shown: usize,
+}
+
+/// 一覧に出せる件数の上限。画面は作り直すときに、今出ている件数まで(この上限まで)取り直す。
+const MAX_SHOWN: usize = 1000;
+
+/// ランダム順の並びを決める値。配信者ごとに決まるので、取得の途中で配信が増えたり減ったりしても、
+/// ほかの配信の前後は変わらない。種(seed)は取得 1 回ごとに変える。
+fn shuffle_key(seed: u64, user_id: &str) -> u64 {
+    // FNV-1a で ID を数にしてから、splitmix64 で混ぜる
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in user_id.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut z = h ^ seed;
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 #[derive(Serialize)]
@@ -101,19 +122,15 @@ fn get_settings(state: St) -> Settings {
 #[tauri::command(async)]
 fn save_settings(app: AppHandle, state: St, settings: Settings) -> Result<Settings, String> {
     let mut s = settings.normalize();
-    {
-        let cur = state
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stamp_excluded(&cur.excluded_games, &mut s.excluded_games, now());
-    }
-    settings::save(&state.settings_path(), &s)?;
+    // 設定のロックを握ったまま「日時を付ける → 保存 → 置き換え」までを行う。
+    // 途中で手放すと、同時に来たカテゴリーの除外などの変更が、この保存で消えてしまう
     let (crawl_changed, turned_on, changed) = {
         let mut cur = state
             .settings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stamp_excluded(&cur.excluded_games, &mut s.excluded_games, now());
+        settings::save(&state.settings_path(), &s)?;
         let crawl_changed = cur.crawl_key() != s.crawl_key();
         let turned_on = !cur.auto_scan && s.auto_scan;
         let changed = cur.interval_min != s.interval_min
@@ -184,10 +201,15 @@ fn get_streams(
         .collect();
     let baseline = state.baseline_at();
     let day_ago = now() - 86400;
-    let inner = state
+    let mut inner = state
         .inner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // ランダム順の種。取得を始めるたびに変える(起動してまだ取得していないときは、ここで決める)
+    if inner.shuffle_seed == 0 {
+        inner.shuffle_seed = engine::new_shuffle_seed();
+    }
+    let seed = inner.shuffle_seed;
     let ctx = Ctx {
         s: &s,
         marks: &marks,
@@ -268,16 +290,13 @@ fn get_streams(
                     .then(b.viewer_count.cmp(&a.viewer_count))
             }),
             "random" => {
-                // 乱数生成器は持たず、時刻を種にした xorshift で Fisher-Yates シャッフルする
-                let mut seed = (now() as u64) ^ ((list.len() as u64) << 32) ^ 0x9e3779b97f4a7c15;
-                for i in (1..list.len()).rev() {
-                    seed ^= seed >> 12;
-                    seed ^= seed << 25;
-                    seed ^= seed >> 27;
-                    let r = seed.wrapping_mul(0x2545F4914F6CDD1D);
-                    let j = (r % (i as u64 + 1)) as usize;
-                    list.swap(i, j);
-                }
+                // 前は呼ばれるたびに時刻を種にして混ぜ直していたので、作り直しや「もっと見る」のたびに
+                // 並びが変わり、同じ配信が重なったり抜けたりした。種は取得 1 回ごとに固定する
+                list.sort_by(|a, b| {
+                    shuffle_key(seed, &a.user_id)
+                        .cmp(&shuffle_key(seed, &b.user_id))
+                        .then(a.user_login.cmp(&b.user_login))
+                })
             }
             _ => list.sort_by(|a, b| {
                 liked(&b.user_id)
@@ -292,7 +311,7 @@ fn get_streams(
     let page: Vec<twitch::HelixStream> = list
         .into_iter()
         .skip(offset)
-        .take(limit.min(200))
+        .take(limit.min(MAX_SHOWN))
         .cloned()
         .collect();
     let ids: Vec<String> = page.iter().map(|s| s.user_id.clone()).collect();
@@ -349,6 +368,7 @@ fn get_streams(
         items,
         no_liked,
         liked_live,
+        max_shown: MAX_SHOWN,
     }
 }
 
@@ -386,20 +406,25 @@ fn list_marked(state: St, mark: i32) -> Vec<db::ChannelRow> {
 
 #[tauri::command(async)]
 fn exclude_game(app: AppHandle, state: St, id: String, name: String) -> Result<Settings, String> {
-    let mut s = state.settings();
-    if !s.excluded_games.iter().any(|g| g.id == id) {
-        s.excluded_games.push(Game {
-            id,
-            name,
-            added_at: now(),
-        });
-    }
-    let s = s.normalize();
-    settings::save(&state.settings_path(), &s)?;
-    *state
-        .settings
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = s.clone();
+    // save_settings と同じく、ロックを握ったまま読み・保存・置き換えまでを行う
+    let s = {
+        let mut cur = state
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = cur.clone();
+        if !s.excluded_games.iter().any(|g| g.id == id) {
+            s.excluded_games.push(Game {
+                id,
+                name,
+                added_at: now(),
+            });
+        }
+        let s = s.normalize();
+        settings::save(&state.settings_path(), &s)?;
+        *cur = s.clone();
+        s
+    };
     let _ = app.emit("streams-updated", ());
     Ok(s)
 }
@@ -1826,5 +1851,31 @@ mod tests {
     fn release_build_has_no_autostart() {
         // 配布物(機能を入れないビルド)では None、手元の版では Some
         assert_eq!(get_autostart().is_some(), cfg!(feature = "autostart"));
+    }
+
+    #[test]
+    fn random_order_is_fixed_per_seed_and_survives_list_changes() {
+        fn order<'a>(seed: u64, ids: &[&'a str]) -> Vec<&'a str> {
+            let mut v: Vec<&'a str> = ids.to_vec();
+            v.sort_by_key(|id| shuffle_key(seed, id));
+            v
+        }
+        let ids: Vec<String> = (0..50).map(|i| format!("{}", 1000 + i)).collect();
+        let all: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let a = order(7, &all);
+        // 同じ種なら、何度並べても同じ(作り直しや「もっと見る」で並びが変わらない)
+        assert_eq!(a, order(7, &all));
+        // 取得の途中で配信が減っても、残った配信の前後は変わらない
+        let fewer: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|id| !id.ends_with('3'))
+            .collect();
+        let kept: Vec<&str> = a.iter().copied().filter(|id| !id.ends_with('3')).collect();
+        assert_eq!(order(7, &fewer), kept);
+        // 種が変われば(次の取得)、並びも変わる
+        assert_ne!(a, order(8, &all));
+        // 元の順(ID の順)のままではない
+        assert_ne!(a, all);
     }
 }
