@@ -122,7 +122,12 @@ impl Scorer {
     }
 
     /// 「おすすめ順」用の材料(好きなカテゴリ・フォロー中タグ・フォロー中チャンネル)を足す。
-    pub fn with_context(mut self, fav_games: &[String], fav_tags: &[String], followed_ids: &[String]) -> Scorer {
+    pub fn with_context(
+        mut self,
+        fav_games: &[String],
+        fav_tags: &[String],
+        followed_ids: &[String],
+    ) -> Scorer {
         self.fav_games = fav_games.iter().cloned().collect();
         self.fav_tags = fav_tags.iter().map(|t| t.to_lowercase()).collect();
         self.followed_ids = followed_ids.iter().cloned().collect();
@@ -130,7 +135,13 @@ impl Scorer {
     }
 
     fn fav_tag_hits<'a>(&self, st: &'a HelixStream) -> Vec<&'a str> {
-        st.tags.as_deref().unwrap_or(&[]).iter().filter(|t| self.fav_tags.contains(&t.to_lowercase())).map(|t| t.as_str()).collect()
+        st.tags
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|t| self.fav_tags.contains(&t.to_lowercase()))
+            .map(|t| t.as_str())
+            .collect()
     }
 
     /// 「おすすめ順」の点数。似ている順の点数に、好きなカテゴリ・フォロー中タグ・
@@ -138,14 +149,26 @@ impl Scorer {
     /// 本家 Twitch のおすすめとは無関係で、アプリ内の材料だけで決まる。
     pub fn score_recommended(&self, st: &HelixStream, seen_before: bool) -> f64 {
         let mut v = self.score(st);
-        if self.fav_games.contains(&st.game_id) { v += 2.5; }
+        if self.fav_games.contains(&st.game_id) {
+            v += 2.5;
+        }
         v += (self.fav_tag_hits(st).len() as f64 * 1.5).min(3.0);
-        if self.followed_ids.contains(&st.user_id) { v += 1.0; }
+        if self.followed_ids.contains(&st.user_id) {
+            v += 1.0;
+        }
         // 小規模中心の好み: 10人以下を少し上げ、人数が多いほど緩やかに下げる
-        if st.viewer_count <= 10 { v += 0.8; }
-        if st.viewer_count <= 3 { v += 0.4; }
-        if st.viewer_count > 10 { v -= ((st.viewer_count as f64) / 10.0).ln().min(2.0); }
-        if seen_before { v += 0.3; }
+        if st.viewer_count <= 10 {
+            v += 0.8;
+        }
+        if st.viewer_count <= 3 {
+            v += 0.4;
+        }
+        if st.viewer_count > 10 {
+            v -= ((st.viewer_count as f64) / 10.0).ln().min(2.0);
+        }
+        if seen_before {
+            v += 0.3;
+        }
         v
     }
 
@@ -157,21 +180,53 @@ impl Scorer {
         }
         let hits = self.fav_tag_hits(st);
         if !hits.is_empty() {
-            parts.push(format!("フォロー中タグ{}", hits.iter().take(3).map(|t| format!("「{t}」")).collect::<Vec<_>>().join("")));
+            parts.push(format!(
+                "フォロー中タグ{}",
+                hits.iter()
+                    .take(3)
+                    .map(|t| format!("「{t}」"))
+                    .collect::<Vec<_>>()
+                    .join("")
+            ));
         }
-        if self.pos.game(st) > 0.0 && !self.fav_games.contains(&st.game_id) && !st.game_name.is_empty() {
+        if self.pos.game(st) > 0.0
+            && !self.fav_games.contains(&st.game_id)
+            && !st.game_name.is_empty()
+        {
             parts.push(format!("♥と共通カテゴリ「{}」", st.game_name));
         }
         let (_, hit) = self.pos.tags(st);
-        let hit: Vec<_> = hit.into_iter().filter(|t| !self.fav_tags.contains(&t.to_lowercase())).collect();
+        let hit: Vec<_> = hit
+            .into_iter()
+            .filter(|t| !self.fav_tags.contains(&t.to_lowercase()))
+            .collect();
         if !hit.is_empty() {
-            parts.push(format!("♥と共通タグ{}", hit.iter().take(3).map(|t| format!("「{t}」")).collect::<Vec<_>>().join("")));
+            parts.push(format!(
+                "♥と共通タグ{}",
+                hit.iter()
+                    .take(3)
+                    .map(|t| format!("「{t}」"))
+                    .collect::<Vec<_>>()
+                    .join("")
+            ));
         }
-        if self.followed_ids.contains(&st.user_id) { parts.push("フォロー中".into()); }
-        if self.pos.hour(st) >= 0.25 { parts.push("♥と近い時間帯".into()); }
-        if seen_before { parts.push("以前見かけた".into()); }
-        if st.viewer_count <= 10 { parts.push("小規模配信".into()); }
-        if parts.is_empty() { None } else { Some(format!("おすすめ: {}", parts.join("・"))) }
+        if self.followed_ids.contains(&st.user_id) {
+            parts.push("フォロー中".into());
+        }
+        if self.pos.hour(st) >= 0.25 {
+            parts.push("♥と近い時間帯".into());
+        }
+        if seen_before {
+            parts.push("以前見かけた".into());
+        }
+        if st.viewer_count <= 10 {
+            parts.push("小規模配信".into());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(format!("おすすめ: {}", parts.join("・")))
+        }
     }
 
     /// カードに出す「何が似ているか」の短い文。似ている点が無ければ None。
@@ -246,12 +301,21 @@ mod tests {
 
     #[test]
     fn recommended_uses_fav_game_tags_and_small_viewers() {
-        let sc = Scorer::new(&[profile(1, "1", &["雑談"])]).with_context(&["5".into()], &["日本語".into()], &[]);
+        let sc = Scorer::new(&[profile(1, "1", &["雑談"])]).with_context(
+            &["5".into()],
+            &["日本語".into()],
+            &[],
+        );
         let fav = sc.score_recommended(&stream("5", &["日本語"]), false);
         let plain = sc.score_recommended(&stream("3", &[]), false);
         assert!(fav > plain);
-        let r = sc.reason_recommended(&stream("5", &["日本語"]), true).expect("reason");
-        assert!(r.contains("好きなカテゴリ") && r.contains("日本語") && r.contains("以前見かけた"), "{r}");
+        let r = sc
+            .reason_recommended(&stream("5", &["日本語"]), true)
+            .expect("reason");
+        assert!(
+            r.contains("好きなカテゴリ") && r.contains("日本語") && r.contains("以前見かけた"),
+            "{r}"
+        );
     }
 
     #[test]

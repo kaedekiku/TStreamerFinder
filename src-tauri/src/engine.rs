@@ -188,10 +188,16 @@ pub fn emit_status(app: &AppHandle, state: &AppState) {
 fn notify_login_lost(state: &AppState) {
     let s = state.settings();
     let hour = chrono::Local::now().hour() as u8;
-    let quiet = if s.quiet_start <= s.quiet_end { hour >= s.quiet_start && hour < s.quiet_end } else { hour >= s.quiet_start || hour < s.quiet_end };
+    let quiet = if s.quiet_start <= s.quiet_end {
+        hour >= s.quiet_start && hour < s.quiet_end
+    } else {
+        hour >= s.quiet_start || hour < s.quiet_end
+    };
     // 静かにする時間(通知なし)のあいだは、印を残したまま待つ。明けたあとの確認
     // (1 時間ごと・取得のたび)で通知する。前は印を消していたので、朝になっても知らされなかった。
-    if quiet && s.quiet_mode == "all" { return; }
+    if quiet && s.quiet_mode == "all" {
+        return;
+    }
     if state.tw.take_lost() {
         log("ログインが切れたことを通知しました");
         toast(
@@ -509,13 +515,16 @@ async fn crawl(
             }
             Err(e) if e == NOT_LOGGED_IN => return Err(e),
             // 全体の取得が途中で失敗しても、それまでに集めた分があれば、それで記録・通知を続ける
-            Err(e) if !sink
-                .found
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty() =>
+            Err(e)
+                if !sink
+                    .found
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty() =>
             {
-                log(&format!("全体の取得が途中で失敗しました。取れた分で続けます: {e}"));
+                log(&format!(
+                    "全体の取得が途中で失敗しました。取れた分で続けます: {e}"
+                ));
             }
             Err(e) => return Err(e),
         }
@@ -901,7 +910,9 @@ fn backup_daily(state: &AppState) {
 /// 名前が prefix で始まり suffix で終わる控えのうち、新しいほうから keep 個を残して消す。
 /// 名前に日付(YYYYMMDD)が入っているので、名前の順が日付の順になる。
 fn remove_old_backups(dir: &std::path::Path, prefix: &str, suffix: &str, keep: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut names: Vec<String> = rd
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -1011,8 +1022,14 @@ fn notify(
     cat: &[&HelixStream],
 ) {
     let hour = chrono::Local::now().hour() as u8;
-    let quiet = if s.quiet_start <= s.quiet_end { hour >= s.quiet_start && hour < s.quiet_end } else { hour >= s.quiet_start || hour < s.quiet_end };
-    if quiet && s.quiet_mode == "all" { return; }
+    let quiet = if s.quiet_start <= s.quiet_end {
+        hour >= s.quiet_start && hour < s.quiet_end
+    } else {
+        hour >= s.quiet_start || hour < s.quiet_end
+    };
+    if quiet && s.quiet_mode == "all" {
+        return;
+    }
     if s.notify_fav && !fav.is_empty() {
         for st in fav.iter().take(4) {
             let game = if st.game_name.is_empty() {
@@ -1220,11 +1237,17 @@ mod tests {
         }
         std::fs::write(dir.join("settings-20261210.json"), b"{}").unwrap();
         remove_old_backups(&dir, "history-", ".db", 3);
-        assert!(!dir.join("history-20261210.db").exists(), "いちばん古い控えを消す");
+        assert!(
+            !dir.join("history-20261210.db").exists(),
+            "いちばん古い控えを消す"
+        );
         for d in ["20261211", "20261212", "20261213"] {
             assert!(dir.join(format!("history-{d}.db")).exists());
         }
-        assert!(dir.join("settings-20261210.json").exists(), "ほかの種類の控えには触れない");
+        assert!(
+            dir.join("settings-20261210.json").exists(),
+            "ほかの種類の控えには触れない"
+        );
     }
 
     #[test]

@@ -160,9 +160,16 @@ fn get_streams(
     let marks = state.db.marks();
     // 「似ている順」の材料は、inner のロックを取る前に DB から読む
     let scorer = (sort == "similar" || sort == "foryou").then(|| {
-        let followed_ids: Vec<String> = state.inner.lock().map(|i| i.followed.iter().cloned().collect()).unwrap_or_default();
+        let followed_ids: Vec<String> = state
+            .inner
+            .lock()
+            .map(|i| i.followed.iter().cloned().collect())
+            .unwrap_or_default();
         similar::Scorer::new(&state.db.mark_profiles()).with_context(
-            &s.followed_games.iter().map(|g| g.id.clone()).collect::<Vec<_>>(),
+            &s.followed_games
+                .iter()
+                .map(|g| g.id.clone())
+                .collect::<Vec<_>>(),
             &s.followed_tags,
             &followed_ids,
         )
@@ -230,8 +237,19 @@ fn get_streams(
     };
     // 「似ている順」(scorer があるのは、この並べ方を選んだときだけ)
     if let Some(sc) = scorer.as_ref() {
-        let mut scored: Vec<(f64, &twitch::HelixStream)> =
-            list.into_iter().map(|st| (if sort == "foryou" { sc.score_recommended(st, fs(&st.user_id) > 0 && fs(&st.user_id) < day_ago) } else { sc.score(st) }, st)).collect();
+        let mut scored: Vec<(f64, &twitch::HelixStream)> = list
+            .into_iter()
+            .map(|st| {
+                (
+                    if sort == "foryou" {
+                        sc.score_recommended(st, fs(&st.user_id) > 0 && fs(&st.user_id) < day_ago)
+                    } else {
+                        sc.score(st)
+                    },
+                    st,
+                )
+            })
+            .collect();
         scored.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -316,7 +334,13 @@ fn get_streams(
                 seen_sessions: sessions,
                 opened_count: opened,
                 usual_slot: slots.get(&st.user_id).cloned(),
-                similar: scorer.as_ref().and_then(|sc| if sort == "foryou" { sc.reason_recommended(&st, f > 0 && f < day_ago) } else { sc.reason(&st) }),
+                similar: scorer.as_ref().and_then(|sc| {
+                    if sort == "foryou" {
+                        sc.reason_recommended(&st, f > 0 && f < day_ago)
+                    } else {
+                        sc.reason(&st)
+                    }
+                }),
             }
         })
         .collect();
@@ -684,15 +708,16 @@ async fn search_videos(
             _ => default.to_string(),
         }
     };
-    let video_type = pick(video_type, &["all", "archive", "highlight", "upload"], "all");
+    let video_type = pick(
+        video_type,
+        &["all", "archive", "highlight", "upload"],
+        "all",
+    );
     let period = pick(period, &["all", "day", "week", "month"], "all");
     let sort = pick(sort, &["time", "trending", "views"], "time");
-    let language = language
-        .map(|l| l.trim().to_lowercase())
-        .filter(|l| {
-            (2..=5).contains(&l.len())
-                && l.chars().all(|c| c.is_ascii_lowercase() || c == '-')
-        });
+    let language = language.map(|l| l.trim().to_lowercase()).filter(|l| {
+        (2..=5).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+    });
 
     // キーワードをカテゴリ ID / チャンネル ID に解決する(続き取得のときは解決済みを使う)
     // game はカテゴリで探したときの (ID, 名前)。カードの「カテゴリーを除外」に使う。
@@ -710,7 +735,15 @@ async fn search_videos(
                     .to_string();
                 game = Some((id.clone(), name));
             }
-            (if mode == "channel" { "user_id" } else { "game_id" }, id, label)
+            (
+                if mode == "channel" {
+                    "user_id"
+                } else {
+                    "game_id"
+                },
+                id,
+                label,
+            )
         }
         _ => {
             let q = query.trim();
@@ -806,9 +839,7 @@ async fn search_videos(
     let items: Vec<VideoItem> = Some(&raw)
         .map(|arr| {
             arr.iter()
-                .filter(|d| {
-                    marks.get(&str_field(d, "user_id")).copied().unwrap_or(0) >= 0
-                })
+                .filter(|d| marks.get(&str_field(d, "user_id")).copied().unwrap_or(0) >= 0)
                 .map(|d| {
                     let id = str_field(d, "id");
                     VideoItem {
@@ -865,45 +896,98 @@ async fn search_videos(
 }
 
 #[tauri::command]
-async fn search_clips(state: St<'_>, mode: String, query: String, period: Option<String>, after: Option<String>, resolved_id: Option<String>) -> Result<serde_json::Value, String> {
+async fn search_clips(
+    state: St<'_>,
+    mode: String,
+    query: String,
+    period: Option<String>,
+    after: Option<String>,
+    resolved_id: Option<String>,
+) -> Result<serde_json::Value, String> {
     if mode == "favorite_all" {
         let mut items = Vec::new();
         for game in query.split(',').filter(|x| !x.is_empty()).take(100) {
             let mut p = vec![("game_id", game.to_string()), ("first", "20".to_string())];
-            match period.as_deref().unwrap_or("all") { "day"=>p.push(("started_at",(chrono::Utc::now()-chrono::Duration::days(1)).to_rfc3339())),"week"=>p.push(("started_at",(chrono::Utc::now()-chrono::Duration::days(7)).to_rfc3339())),"month"=>p.push(("started_at",(chrono::Utc::now()-chrono::Duration::days(30)).to_rfc3339())),_=>{} }
+            match period.as_deref().unwrap_or("all") {
+                "day" => p.push((
+                    "started_at",
+                    (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339(),
+                )),
+                "week" => p.push((
+                    "started_at",
+                    (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339(),
+                )),
+                "month" => p.push((
+                    "started_at",
+                    (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
+                )),
+                _ => {}
+            }
             let result = state.tw.get("clips", &p).await?;
-            if let Some(a) = result["data"].as_array() { items.extend(a.clone()); }
+            if let Some(a) = result["data"].as_array() {
+                items.extend(a.clone());
+            }
         }
         return Ok(serde_json::json!({"data":items,"pagination":{}}));
     }
     let mut id = resolved_id.unwrap_or_default();
     let mut param = "game_id";
     let q = query.trim();
-    if mode == "channel" { param = "broadcaster_id"; }
+    if mode == "channel" {
+        param = "broadcaster_id";
+    }
     if id.is_empty() {
-        if q.is_empty() { return Err("カテゴリかチャンネル名を入力してください".into()); }
+        if q.is_empty() {
+            return Err("カテゴリかチャンネル名を入力してください".into());
+        }
         if mode == "channel" {
             // search_channels は data の配列をそのまま返す(前は ["data"] をもう一度引いていて、必ず空になっていた)
             let found = state.tw.search_channels(q, 20).await?;
             let arr = found.as_array().cloned().unwrap_or_default();
-            id = arr.iter().find(|x| str_field(x,"broadcaster_login").eq_ignore_ascii_case(q) || str_field(x,"display_name").eq_ignore_ascii_case(q)).or_else(||arr.first()).map(|x|str_field(x,"id")).unwrap_or_default();
+            id = arr
+                .iter()
+                .find(|x| {
+                    str_field(x, "broadcaster_login").eq_ignore_ascii_case(q)
+                        || str_field(x, "display_name").eq_ignore_ascii_case(q)
+                })
+                .or_else(|| arr.first())
+                .map(|x| str_field(x, "id"))
+                .unwrap_or_default();
         } else {
             let found = state.tw.search_categories(q).await?;
             let arr = found.as_array().cloned().unwrap_or_default();
-            id = arr.iter().find(|x|str_field(x,"name").eq_ignore_ascii_case(q)).or_else(||arr.first()).map(|x|str_field(x,"id")).unwrap_or_default();
+            id = arr
+                .iter()
+                .find(|x| str_field(x, "name").eq_ignore_ascii_case(q))
+                .or_else(|| arr.first())
+                .map(|x| str_field(x, "id"))
+                .unwrap_or_default();
         }
     }
-    if id.is_empty() { return Err("検索対象が見つかりませんでした".into()); }
+    if id.is_empty() {
+        return Err("検索対象が見つかりませんでした".into());
+    }
     let mut args = vec![(param, id), ("first", "50".into())];
     match period.as_deref().unwrap_or("all") {
-        "day" => args.push(("started_at", (chrono::Utc::now()-chrono::Duration::days(1)).to_rfc3339())),
-        "week" => args.push(("started_at", (chrono::Utc::now()-chrono::Duration::days(7)).to_rfc3339())),
-        "month" => args.push(("started_at", (chrono::Utc::now()-chrono::Duration::days(30)).to_rfc3339())), _=>{}
+        "day" => args.push((
+            "started_at",
+            (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339(),
+        )),
+        "week" => args.push((
+            "started_at",
+            (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339(),
+        )),
+        "month" => args.push((
+            "started_at",
+            (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
+        )),
+        _ => {}
     }
-    if let Some(c) = after.filter(|x|!x.is_empty()) { args.push(("after",c)); }
+    if let Some(c) = after.filter(|x| !x.is_empty()) {
+        args.push(("after", c));
+    }
     state.tw.get("clips", &args).await
 }
-
 
 /// フォロー中のチャンネル ID の集合と、それが分かるかどうか。
 /// ログインして使っていて、まだ一度も取っていないときは、ここで読み取りだけ行う
@@ -943,9 +1027,7 @@ async fn followed_set(state: &AppState) -> (std::collections::HashSet<String>, b
 #[tauri::command]
 async fn refresh_followed(app: AppHandle, state: St<'_>) -> Result<usize, String> {
     if state.tw.no_login() {
-        return Err(
-            "ログインなしで使っているあいだは、フォロー中のチャンネルを取れません".into(),
-        );
+        return Err("ログインなしで使っているあいだは、フォロー中のチャンネルを取れません".into());
     }
     if state.tw.user().await.is_none() {
         return Err("ログインしていません".into());
@@ -983,20 +1065,20 @@ async fn search_videos_favorite_all(
             _ => default.to_string(),
         }
     };
-    let video_type = pick(video_type, &["all", "archive", "highlight", "upload"], "all");
+    let video_type = pick(
+        video_type,
+        &["all", "archive", "highlight", "upload"],
+        "all",
+    );
     let period = pick(period, &["all", "day", "week", "month"], "all");
     let sort = pick(sort, &["time", "trending", "views"], "time");
-    let language = language
-        .map(|l| l.trim().to_lowercase())
-        .filter(|l| {
-            (2..=5).contains(&l.len())
-                && l.chars().all(|c| c.is_ascii_lowercase() || c == '-')
-        });
+    let language = language.map(|l| l.trim().to_lowercase()).filter(|l| {
+        (2..=5).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+    });
     let games = state.settings().followed_games;
     if games.is_empty() {
         return Err(
-            "好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります"
-                .into(),
+            "好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります".into(),
         );
     }
     // 続き位置(カテゴリ ID → cursor)。after が無いときは全部最初から。
@@ -1048,10 +1130,7 @@ async fn search_videos_favorite_all(
         }
         let v = state.tw.videos(&q).await?;
         fetched_games += 1;
-        if let Some(c) = v["pagination"]["cursor"]
-            .as_str()
-            .filter(|c| !c.is_empty())
-        {
+        if let Some(c) = v["pagination"]["cursor"].as_str().filter(|c| !c.is_empty()) {
             next_cursors.insert(g.id.clone(), c.to_string());
         }
         let raw: Vec<serde_json::Value> = v["data"].as_array().cloned().unwrap_or_default();
@@ -1095,10 +1174,9 @@ async fn search_videos_favorite_all(
                 .cmp(&a.1.view_count)
                 .then(b.1.published_at.cmp(&a.1.published_at))
         }),
-        "trending" => ranked.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(b.1.view_count.cmp(&a.1.view_count))
-        }),
+        "trending" => {
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.view_count.cmp(&a.1.view_count)))
+        }
         _ => ranked.sort_by(|a, b| b.1.published_at.cmp(&a.1.published_at)),
     }
     let items: Vec<VideoItem> = ranked.into_iter().map(|(_, it)| it).collect();
@@ -1166,9 +1244,8 @@ async fn search_channels_offline(
     let language = language
         .map(|l| l.trim().to_lowercase())
         .filter(|l| !l.is_empty());
-    let tag_ok = |tags: &[String]| {
-        tag.is_empty() || tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
-    };
+    let tag_ok =
+        |tags: &[String]| tag.is_empty() || tags.iter().any(|t| t.eq_ignore_ascii_case(&tag));
     let lang_ok = |lang: &str| language.as_deref().is_none_or(|l| l == lang);
     // フォロー中かどうかと ♥(カードの表示用)
     let (followed, followed_known) = followed_set(&state).await;
@@ -1230,11 +1307,7 @@ async fn search_channels_offline(
     let infos = state.tw.channels_by_ids(&ids).await?;
     let live = state.tw.streams_by_ids(&ids).await?;
     let users = state.tw.users_by_ids(&ids).await?;
-    let info_of = |id: &str| {
-        infos
-            .iter()
-            .find(|c| str_field(c, "broadcaster_id") == id)
-    };
+    let info_of = |id: &str| infos.iter().find(|c| str_field(c, "broadcaster_id") == id);
     let live_ids: std::collections::HashSet<String> =
         live.iter().map(|s| str_field(s, "user_id")).collect();
     let thumb_of = |id: &str| {
@@ -1256,7 +1329,12 @@ async fn search_channels_offline(
                     str_field(i, "game_name"),
                     str_field(i, "title"),
                 ),
-                None => (c.last_tags.clone(), String::new(), c.last_game.clone(), String::new()),
+                None => (
+                    c.last_tags.clone(),
+                    String::new(),
+                    c.last_game.clone(),
+                    String::new(),
+                ),
             };
             if !tag_ok(&tags) || !lang_ok(&lang) {
                 return None;
@@ -1338,10 +1416,7 @@ fn open_video(
     video_id: String,
     browser_choice: Option<String>,
 ) -> Result<(), String> {
-    if video_id.is_empty()
-        || video_id.len() > 20
-        || !video_id.chars().all(|c| c.is_ascii_digit())
-    {
+    if video_id.is_empty() || video_id.len() > 20 || !video_id.chars().all(|c| c.is_ascii_digit()) {
         return Err("ビデオの ID が正しくありません".into());
     }
     open_url_with_browser_choice(
@@ -1360,8 +1435,21 @@ fn open_clip(
     browser_choice: Option<String>,
 ) -> Result<(), String> {
     let prefix = "https://clips.twitch.tv/";
-    let slug = url.strip_prefix(prefix).or_else(|| url.strip_prefix("https://www.twitch.tv/").and_then(|x| x.split_once("/clip/").map(|(_,s)|s))).unwrap_or("");
-    if slug.is_empty() || slug.len() > 100 || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { return Err("クリップの URL が正しくありません".into()); }
+    let slug = url
+        .strip_prefix(prefix)
+        .or_else(|| {
+            url.strip_prefix("https://www.twitch.tv/")
+                .and_then(|x| x.split_once("/clip/").map(|(_, s)| s))
+        })
+        .unwrap_or("");
+    if slug.is_empty()
+        || slug.len() > 100
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("クリップの URL が正しくありません".into());
+    }
     open_url_with_browser_choice(&app, &state, url, browser_choice)
 }
 
@@ -1471,7 +1559,9 @@ where
             match tauri::async_runtime::spawn(make()).await {
                 Ok(()) => break,
                 Err(e) => {
-                    log(&format!("{name}が止まったので、30 秒後に起動し直します: {e}"));
+                    log(&format!(
+                        "{name}が止まったので、30 秒後に起動し直します: {e}"
+                    ));
                     // 取得の途中で止まると「取得中」の印が残り、以後の取得を断ってしまうので外す
                     state
                         .inner

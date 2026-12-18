@@ -563,7 +563,10 @@ impl Twitch {
                 Err(e) if retries_transient < 2 => {
                     retries_transient += 1;
                     let wait = 2 * retries_transient;
-                    log(&format!("通信エラーのため {wait} 秒後にやり直します ({path}): {}", e.without_url()));
+                    log(&format!(
+                        "通信エラーのため {wait} 秒後にやり直します ({path}): {}",
+                        e.without_url()
+                    ));
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                     continue;
                 }
@@ -612,7 +615,9 @@ impl Twitch {
                 500..=599 if retries_transient < 2 => {
                     retries_transient += 1;
                     let wait = 2 * retries_transient;
-                    log(&format!("Twitch API エラー {status} ({path}) のため {wait} 秒後にやり直します"));
+                    log(&format!(
+                        "Twitch API エラー {status} ({path}) のため {wait} 秒後にやり直します"
+                    ));
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                 }
                 _ => {
@@ -701,8 +706,7 @@ impl Twitch {
     ) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
-            let q: Vec<(&str, String)> =
-                chunk.iter().map(|id| (param, id.clone())).collect();
+            let q: Vec<(&str, String)> = chunk.iter().map(|id| (param, id.clone())).collect();
             let v = self.get(path, &q).await?;
             if let Some(arr) = v["data"].as_array() {
                 out.extend(arr.iter().cloned());

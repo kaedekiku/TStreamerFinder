@@ -73,12 +73,26 @@ pub struct Settings {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
-pub struct SearchPreset { pub name: String, pub min_viewers: u32, pub max_viewers: u32, pub languages: Vec<String>, pub fav_only: bool, pub include_tags: Vec<String>, pub exclude_tags: Vec<String>, pub sort: String }
+pub struct SearchPreset {
+    pub name: String,
+    pub min_viewers: u32,
+    pub max_viewers: u32,
+    pub languages: Vec<String>,
+    pub fav_only: bool,
+    pub include_tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    pub sort: String,
+}
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            search_open: false, card_density: "standard".into(), presets: vec![], quiet_start: 23, quiet_end: 7, quiet_mode: "sound".into(),
+            search_open: false,
+            card_density: "standard".into(),
+            presets: vec![],
+            quiet_start: 23,
+            quiet_end: 7,
+            quiet_mode: "sound".into(),
             bookmarks: vec![],
             fav_only: false,
             languages: vec!["ja".into(), "en".into(), "zh".into()],
@@ -113,8 +127,12 @@ impl Settings {
     pub fn normalize(mut self) -> Self {
         self.quiet_start = self.quiet_start.min(23);
         self.quiet_end = self.quiet_end.min(23);
-        if !matches!(self.quiet_mode.as_str(), "sound" | "all") { self.quiet_mode = "sound".into(); }
-        if !matches!(self.card_density.as_str(), "standard" | "compact" | "list") { self.card_density = "standard".into(); }
+        if !matches!(self.quiet_mode.as_str(), "sound" | "all") {
+            self.quiet_mode = "sound".into();
+        }
+        if !matches!(self.card_density.as_str(), "standard" | "compact" | "list") {
+            self.card_density = "standard".into();
+        }
         self.presets.retain(|p| !p.name.trim().is_empty());
         self.presets.truncate(50);
         let mut langs: Vec<String> = self
@@ -269,7 +287,9 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
         let keep = path.with_file_name("settings.broken.json");
         if !keep.exists() {
             std::fs::copy(path, &keep).map_err(|e| {
-                format!("設定のファイルを読めなかったので、元の設定を守るため保存しませんでした: {e}")
+                format!(
+                    "設定のファイルを読めなかったので、元の設定を守るため保存しませんでした: {e}"
+                )
             })?;
             crate::util::log("上書きする前に、元の設定を settings.broken.json に写しました");
         }
