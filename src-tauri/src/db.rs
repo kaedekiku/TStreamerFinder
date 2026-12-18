@@ -31,6 +31,19 @@ pub struct ChannelRow {
     pub marked_at: i64,
 }
 
+/// タグで探すときの候補。last_tags は直近の配信に付いていたタグ。
+#[derive(Serialize, Clone)]
+pub struct TagChannelRow {
+    pub user_id: String,
+    pub login: String,
+    pub name: String,
+    pub mark: i32,
+    pub last_seen: i64,
+    pub sessions: i64,
+    pub last_game: String,
+    pub last_tags: Vec<String>,
+}
+
 /// 「似ている順」の材料。♥ / ✕ を付けた配信者ごとの、ジャンル・タグ・配信を始めた時刻。
 pub struct MarkProfile {
     pub mark: i32,
@@ -467,6 +480,67 @@ impl Db {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok((new_ids, first_seen))
+    }
+
+    /// 直近の配信に指定のタグが付いていたチャンネル(新しい順)。
+    /// Twitch にはタグからチャンネルを引く API が無いため、履歴が検索の入口になる。
+    /// 「合わない」(mark=-1)にしたチャンネルは出さない。
+    pub fn channels_by_tag(
+        &self,
+        tag: &str,
+        name_filter: Option<&str>,
+        limit: i64,
+    ) -> Vec<TagChannelRow> {
+        // last_tags は JSON 配列の文字列。引用符で囲んだ形で探し、部分一致の誤判定を避ける。
+        // LIKE の特殊文字は打ち消す。
+        let esc = tag
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+            .replace('"', "\\\"");
+        let pattern = format!("%\"{esc}\"%");
+        let name_pat = name_filter
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                format!(
+                    "%{}%",
+                    n.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                )
+            });
+        let c = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = match c.prepare(
+            "SELECT user_id, login, name, mark, last_seen, sessions_seen, last_game, last_tags
+             FROM channels
+             WHERE mark >= 0 AND last_tags LIKE ?1 ESCAPE '\\'
+               AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\' OR login LIKE ?2 ESCAPE '\\')
+             ORDER BY last_seen DESC LIMIT ?3",
+        ) {
+            Ok(st) => st,
+            Err(_) => return Vec::new(),
+        };
+        let rows = st.query_map(params![pattern, name_pat, limit.clamp(1, 500)], |r| {
+            let tags_s: String = r.get(7)?;
+            Ok(TagChannelRow {
+                user_id: r.get(0)?,
+                login: r.get(1)?,
+                name: r.get(2)?,
+                mark: r.get(3)?,
+                last_seen: r.get(4)?,
+                sessions: r.get(5)?,
+                last_game: r.get(6)?,
+                last_tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+            })
+        });
+        match rows {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn marks(&self) -> HashMap<String, i32> {

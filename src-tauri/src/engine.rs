@@ -4,6 +4,7 @@ use crate::db::Db;
 use crate::settings::{self, Settings};
 use crate::twitch::{HelixStream, Twitch, NOT_LOGGED_IN};
 use crate::util::{log, now};
+use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -185,6 +186,10 @@ pub fn emit_status(app: &AppHandle, state: &AppState) {
 
 /// 本人の操作ではなくログインが切れたときに、一度だけ通知する。
 fn notify_login_lost(state: &AppState) {
+    let s = state.settings();
+    let hour = chrono::Local::now().hour() as u8;
+    let quiet = if s.quiet_start <= s.quiet_end { hour >= s.quiet_start && hour < s.quiet_end } else { hour >= s.quiet_start || hour < s.quiet_end };
+    if quiet && s.quiet_mode == "all" { let _ = state.tw.take_lost(); return; }
     if state.tw.take_lost() {
         log("ログインが切れたことを通知しました");
         toast(
@@ -916,6 +921,9 @@ fn notify(
     newly: &[&HelixStream],
     cat: &[&HelixStream],
 ) {
+    let hour = chrono::Local::now().hour() as u8;
+    let quiet = if s.quiet_start <= s.quiet_end { hour >= s.quiet_start && hour < s.quiet_end } else { hour >= s.quiet_start || hour < s.quiet_end };
+    if quiet && s.quiet_mode == "all" { return; }
     if s.notify_fav && !fav.is_empty() {
         for st in fav.iter().take(4) {
             let game = if st.game_name.is_empty() {
@@ -961,7 +969,7 @@ fn notify(
     }
     // 音声は1回の取得につき1回だけ。♥ → 新しく見つかった → フォロー中のカテゴリ の順に優先する。
     // (♥ が複数人でも、音声が重なって鳴ることはない)
-    if s.notify_sound {
+    if s.notify_sound && !(quiet && s.quiet_mode == "sound") {
         let sound = if s.notify_fav && !fav.is_empty() {
             Some(Sound::Fav)
         } else if s.notify_new && !newly.is_empty() {

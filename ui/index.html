@@ -9,17 +9,11 @@
 <body>
 <header>
   <div class="brand">配信者さがし</div>
-  <select id="sort" title="並べ方">
-    <option value="recommended">♥ が先・視聴者が多い順</option>
-    <option value="viewers_desc">視聴者が多い順</option>
-    <option value="viewers_asc">視聴者が少ない順</option>
-    <option value="started">配信開始が新しい順</option>
-    <option value="random">ランダム</option>
-    <option value="new">初めて見つかった順</option>
-    <option value="similar">♥ と似ている順</option>
-  </select>
-  <input id="q" class="q" type="search" placeholder="名前・タイトルで絞る" title="配信者の名前・ID・配信タイトルに含まれる語で一覧を絞ります(空白で区切ると、すべてを含むものだけ)">
-  <span id="count" class="count"></span>
+<nav id="tabs" class="tabs" role="tablist">
+  <button type="button" class="tab on" data-tab="live" role="tab" aria-selected="true">ライブ</button>
+  <button type="button" class="tab" data-tab="video" role="tab" aria-selected="false">ビデオ</button>
+  <button type="button" class="tab" data-tab="channel" role="tab" aria-selected="false">チャンネル</button>
+</nav>
   <span class="spacer"></span>
   <span id="status" class="status"></span>
   <label class="autoscan" title="オンのあいだは、設定の「取得の間隔」ごとに自動で取得し、通知も出します。オフのあいだは、「更新」を押したときだけ取得します"><input type="checkbox" id="autoScan"> 自動更新</label>
@@ -27,11 +21,17 @@
   <button id="openCats">カテゴリー</button>
   <button id="openSettings" class="primary">設定</button>
 </header>
+
+<section id="tabLive" class="tabpane">
 <div id="summary" class="summary"></div>
+<div id="conditionChips" class="summary chips"></div>
+<div class="find-row live-tools"><select id="sort" title="並べ方"><option value="recommended">♥ が先・視聴者が多い順</option><option value="viewers_desc">視聴者が多い順</option><option value="viewers_asc">視聴者が少ない順</option><option value="started">配信開始が新しい順</option><option value="random">ランダム</option><option value="new">初めて見つかった順</option><option value="similar">♥ と似ている順</option><option value="foryou">おすすめ順</option></select><input id="q" class="q" type="search" placeholder="名前・タイトルで絞る"><span id="count" class="count"></span><button id="conditionToggle">条件</button><span id="density" class="seg"><button data-density="standard">標準</button><button data-density="compact">コンパクト</button><button data-density="list">リスト</button></span></div>
+<div id="favoriteLive" class="summary hidden"></div>
 <div id="browseBar" class="summary hidden"></div>
 <div id="sortNote" class="summary note hidden"></div>
 
-<div id="findBar">
+<div id="findBar" class="findBar">
+  <div id="conditionBody">
   <div class="find-row">
     <span class="find-label">探し方</span>
     <label title="オンのときだけ、好きなカテゴリ(フォロー中のカテゴリ)の配信に絞ります"><input type="checkbox" id="favOnly"> 好きなカテゴリで検索</label>
@@ -45,6 +45,7 @@
     </div>
     <button id="mainCatSearch">検索</button>
   </div>
+  <div class="find-row"><span class="find-label">プリセット</span><select id="presetSelect"><option value="">選んで適用</option></select><button id="presetDelete">削除</button><input id="presetName" placeholder="プリセット名"><button id="presetSave">保存</button></div>
   <div id="mainCatResults" class="cat-results hidden"></div>
   <div class="find-row">
     <span class="find-label">タグ</span>
@@ -61,6 +62,7 @@
     <div id="topTags" class="chips oneline"></div>
     <button id="topTagsMore" class="small">もっと</button>
   </div>
+  </div>
 </div>
 
 <main>
@@ -68,6 +70,91 @@
   <div id="empty" class="empty hidden"></div>
   <div class="more-wrap"><button id="more" class="hidden">もっと見る</button></div>
 </main>
+</section>
+
+<section id="tabVideo" class="tabpane hidden">
+<div class="findBar">
+  <div class="find-row">
+    <span class="find-label" title="配信のアーカイブ・ハイライト・アップロード動画を探します">ビデオ検索</span>
+    <select id="vodMode" title="探し方">
+      <option value="category">カテゴリ名で</option>
+      <option value="favorite">好きなカテゴリで</option>
+      <option value="channel">チャンネル名で</option>
+    </select>
+    <input id="vodQuery" placeholder="カテゴリ名またはチャンネル名を入力して Enter">
+    <select id="vodFav" class="hidden" title="好きなカテゴリ(フォロー中のカテゴリ)から選びます"></select>
+    <select id="vodLang" title="言語">
+      <option value="ja">日本語</option>
+      <option value="">言語すべて</option>
+      <option value="en">英語</option>
+      <option value="zh">中国語</option>
+      <option value="ko">韓国語</option>
+    </select>
+    <select id="vodType" title="種類">
+      <option value="all">すべて</option>
+      <option value="archive">アーカイブ</option>
+      <option value="highlight">ハイライト</option>
+      <option value="upload">アップロード</option>
+    </select>
+    <select id="vodPeriod" title="期間">
+      <option value="all">期間すべて</option>
+      <option value="day">24時間</option>
+      <option value="week">1週間</option>
+      <option value="month">1か月</option>
+    </select>
+    <select id="vodSort" title="並び順">
+      <option value="time">新しい順</option>
+      <option value="views">再生数が多い順</option>
+      <option value="trending">話題の順</option>
+    </select>
+    <label><input type="checkbox" id="clipMode"> クリップ</label>
+    <button id="vodSearch">探す</button>
+  </div>
+</div>
+<div id="vodResults" class="extra-results hidden">
+  <div class="extra-head">
+    <span id="vodTitle" class="extra-title"></span>
+    <span id="vodNote" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="vodClose">閉じる</button>
+  </div>
+  <div id="vodGrid" class="grid"></div>
+  <div id="vodEmpty" class="empty hidden"></div>
+  <div class="more-wrap"><button id="vodMore" class="hidden">もっと見る</button></div>
+</div>
+<div id="vodHint" class="empty">カテゴリかチャンネルを指定して「探す」を押すと、ここにビデオが出ます。</div>
+</section>
+
+<section id="tabChannel" class="tabpane hidden">
+<div class="findBar">
+  <div class="find-row">
+    <span class="find-label" title="配信していないチャンネルも探せます。タグだけのときは履歴にあるチャンネルが対象です">チャンネル検索</span>
+    <input id="chanQuery" placeholder="名前で探す(オフライン含む・前方一致)">
+    <input id="chanTag" placeholder="タグで探す(例: 日本語)">
+    <select id="chanLang" title="言語">
+      <option value="">言語すべて</option>
+      <option value="ja">日本語</option>
+      <option value="en">英語</option>
+      <option value="zh">中国語</option>
+      <option value="ko">韓国語</option>
+    </select>
+    <button id="chanSearch">探す</button>
+    <button id="chanFollowRefresh" title="Twitch のページでフォロー/解除したあとに押すと、カードの「フォロー中」表示を取り直します">フォロー状態を更新</button>
+  </div>
+</div>
+<div id="chanResults" class="extra-results hidden">
+  <div class="extra-head">
+    <span id="chanTitle" class="extra-title"></span>
+    <span id="chanNote" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="chanClose">閉じる</button>
+  </div>
+  <div id="chanGrid" class="grid"></div>
+  <div id="chanEmpty" class="empty hidden"></div>
+</div>
+<div id="chanHint" class="empty">名前かタグを入れて「探す」を押すと、ここにチャンネルが出ます(配信していないチャンネルも含みます)。</div>
+</section>
+
 
 <!-- はじめの準備・ログイン -->
 <div id="setup" class="overlay hidden">
@@ -104,12 +191,13 @@
     <button id="closeSettings">閉じる</button>
   </div>
   <div class="drawer-body">
+    <nav class="drawer-nav"><button data-goto="setCond">条件</button><button data-goto="setNotify">通知</button><button data-goto="setHistory">履歴</button><button data-goto="setLook">見た目</button><button data-goto="setBrowser">ブラウザ</button><button data-goto="setMarks">♥・非表示・あとで見る</button></nav>
     <section>
       <h3>アカウント</h3>
       <div id="account"></div>
     </section>
 
-    <section>
+    <section id="setCond">
       <h3>配信の言語</h3>
       <label><input type="checkbox" data-lang="ja"> 日本語</label>
       <label><input type="checkbox" data-lang="en"> 英語</label>
@@ -144,7 +232,7 @@
       <p class="muted">タグの追加は、メイン画面のタグ入力か、一覧のカードにあるタグを押してできます。</p>
     </section>
 
-    <section>
+    <section id="setNotify">
       <h3>そのほか</h3>
       <label><input type="checkbox" id="hideFollowed"> フォロー中のチャンネルを出さない</label>
       <p id="noLoginFollow" class="muted hidden">ログインなしで使っているあいだは、フォロー中のチャンネルを取れないので、この設定は効きません。</p>
@@ -153,6 +241,7 @@
       <label><input type="checkbox" id="notifyNew"> 条件に合う配信者が新しく見つかったら通知(1回の取得で1件にまとめます)</label>
       <label><input type="checkbox" id="notifyCat"> フォロー中のカテゴリ・タグで、視聴者数の範囲に合う配信が始まったら通知(1回の取得で1件にまとめます)</label>
       <label><input type="checkbox" id="notifySound"> 通知に音声を付ける(自分で入れた音源を鳴らします)</label>
+      <div class="row"><span>静かにする時間</span><input id="quietStart" type="number" min="0" max="23" class="num"> 時 〜 <input id="quietEnd" type="number" min="0" max="23" class="num"> 時 <select id="quietMode"><option value="sound">音声なし</option><option value="all">通知なし</option></select></div>
       <div class="row"><button id="testNotify">通知のテスト</button><span class="muted">押して通知が出なければ、Windows の通知の設定を確かめてください。</span></div>
     </section>
 
@@ -163,7 +252,7 @@
       <p class="muted">このアプリに音源は入っていません。鳴らしたい枠の名前で、WAV 形式のファイルをフォルダに入れてください。空の枠は、Windows の通知の音だけになります。</p>
     </section>
 
-    <section>
+    <section id="setHistory">
       <h3>履歴を残す期間</h3>
       <label><input type="radio" name="keep" id="keepDay"> 1 日(24 時間)</label>
       <label><input type="radio" name="keep" id="keepDays"> 日数を指定 <input id="historyDays" type="number" min="2" max="3650" class="num"> 日</label>
@@ -172,11 +261,20 @@
       <div class="row"><span>履歴のファイルの大きさ</span><span id="storageInfo" class="muted">-</span></div>
     </section>
 
-    <section>
+    <section id="setLook">
       <h3>見た目</h3>
       <label><input type="radio" name="theme" id="themeSystem" value="system"> Windows の設定に合わせる</label>
       <label><input type="radio" name="theme" id="themeLight" value="light"> ライト</label>
       <label><input type="radio" name="theme" id="themeDark" value="dark"> ダーク</label>
+    </section>
+
+    <section id="setBrowser">
+      <h3>ブラウザ</h3>
+      <label>指定ブラウザの実行ファイル
+        <span class="row"><input id="browserPath" placeholder="例: C:\Program Files\Google\Chrome\Application\chrome.exe" autocomplete="off" spellcheck="false"></span>
+      </label>
+      <p class="muted">パスを入れると、配信・ビデオ・クリップを開く前に「既定のブラウザ」と「指定したブラウザ」を選べます。空欄なら選択画面は出ず、今までどおり既定のブラウザで開きます。</p>
+      <p class="muted">ブラウザのショートカットを右クリックして「ファイルの場所を開く」を選ぶと、実行ファイルの場所が分かります。アドレスバーに表示される場所をコピーして、最後に実行ファイル名（chrome.exe など）を付けてください。</p>
     </section>
 
     <section>
@@ -194,7 +292,7 @@
       <p class="muted">このパソコンの、今の Windows のユーザーにだけ登録します。アプリのフォルダを動かしたときは、次に起動したときに登録先を合わせ直します。</p>
     </section>
 
-    <section>
+    <section id="setMarks">
       <div class="fold-head-row">
         <h3>♥ を付けた配信者 <span class="muted" id="likedCount"></span></h3>
         <button id="likedToggle">展開</button>
@@ -205,6 +303,7 @@
         <button id="dislikedToggle">展開</button>
       </div>
       <div id="dislikedList" class="people hidden"></div>
+      <h3>あとで見る</h3><div id="bookmarks" class="people"></div>
     </section>
 
     <section>
@@ -215,6 +314,19 @@
     </section>
   </div>
 </aside>
+
+<!-- 開くブラウザの選択 -->
+<div id="browserChoice" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="browserChoiceTitle">
+  <div class="dialog browser-choice-dialog">
+    <h2 id="browserChoiceTitle">どのブラウザで開きますか？</h2>
+    <div class="browser-choice-actions">
+      <button id="browserChoiceDefault" class="primary">既定のブラウザ</button>
+      <button id="browserChoiceCustom">指定したブラウザ</button>
+      <button id="browserChoiceCancel">キャンセル</button>
+    </div>
+    <p class="muted">指定したブラウザ: <span id="browserChoicePath" class="browser-choice-path"></span></p>
+  </div>
+</div>
 
 <!-- ライセンス -->
 <div id="licenses" class="overlay hidden">

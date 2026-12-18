@@ -27,6 +27,7 @@ let saveTimer = null;
 let browse = null;
 let topCatsCache = null;
 let lastCatFind = null;
+let currentLiveIds = new Set();
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -40,6 +41,49 @@ function el(tag, attrs = {}, ...kids) {
   return e;
 }
 
+// カードの「…」メニュー。カードは overflow:hidden なので、項目をカード内フローで
+// 展開すると下端・右端で切れる。項目は position:fixed のポップアップにして、
+// ウィンドウ内に収まる座標へクランプする(右端では左へ、下端では上へ開く)。
+function menuPosition(anchor, size, viewport) {
+  const margin = 8, gap = 4;
+  const maxLeft = Math.max(margin, viewport.width - size.width - margin);
+  const left = Math.min(Math.max(anchor.right - size.width, margin), maxLeft);
+  let top = anchor.bottom + gap;
+  if (top + size.height > viewport.height - margin) top = anchor.top - size.height - gap;
+  const maxTop = Math.max(margin, viewport.height - size.height - margin);
+  top = Math.min(Math.max(top, margin), maxTop);
+  return { left, top };
+}
+function closeMoreMenus(except) {
+  for (const m of document.querySelectorAll("details.more-menu[open]")) if (m !== except) m.open = false;
+}
+function moreMenu(...items) {
+  const pop = el("div", { class: "more-menu-pop" }, ...items.filter(Boolean));
+  const menu = el("details", { class: "more-menu" }, el("summary", { text: "…", title: "その他の操作" }), pop);
+  for (const b of pop.querySelectorAll("button")) b.addEventListener("click", () => { menu.open = false; });
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    closeMoreMenus(menu);
+    const anchor = menu.querySelector("summary").getBoundingClientRect();
+    const pos = menuPosition(anchor, { width: pop.offsetWidth, height: pop.offsetHeight },
+      { width: window.innerWidth, height: window.innerHeight });
+    pop.style.left = pos.left + "px";
+    pop.style.top = pos.top + "px";
+  });
+  return menu;
+}
+document.addEventListener("click", (ev) => {
+  if (!ev.target.closest("details.more-menu")) closeMoreMenus(null);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeMoreMenus(null);
+});
+// fixed 配置のため、スクロールやウィンドウサイズ変更で位置がずれたら閉じる
+document.addEventListener("scroll", (ev) => {
+  if (!ev.target.closest || !ev.target.closest(".more-menu-pop")) closeMoreMenus(null);
+}, true);
+window.addEventListener("resize", () => closeMoreMenus(null));
+
 // 画面の下に短い知らせを出す。action({ label, onClick })を渡すと、ボタン付きで少し長く出す。
 function toast(msg, action) {
   const t = $("toast");
@@ -51,6 +95,47 @@ function toast(msg, action) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.add("hidden"), action ? 7000 : 2500);
 }
+
+// 配信・ビデオ・クリップを開く前のブラウザ選択。
+// 指定ブラウザが未設定なら選択画面を出さず、既定のブラウザでそのまま開く。
+let browserChoiceResolve = null;
+function closeBrowserChoice(choice) {
+  if (!browserChoiceResolve) return;
+  const resolve = browserChoiceResolve;
+  browserChoiceResolve = null;
+  $("browserChoice").classList.add("hidden");
+  resolve(choice);
+}
+function chooseBrowser() {
+  const path = settings && typeof settings.browser_path === "string" ? settings.browser_path.trim() : "";
+  if (!path) return Promise.resolve("default");
+  if (browserChoiceResolve) return Promise.resolve(null);
+  $("browserChoicePath").textContent = path;
+  $("browserChoice").classList.remove("hidden");
+  $("browserChoiceDefault").focus();
+  return new Promise((resolve) => { browserChoiceResolve = resolve; });
+}
+$("browserChoiceDefault").addEventListener("click", () => closeBrowserChoice("default"));
+$("browserChoiceCustom").addEventListener("click", () => closeBrowserChoice("custom"));
+$("browserChoiceCancel").addEventListener("click", () => closeBrowserChoice(null));
+$("browserChoice").addEventListener("click", (ev) => {
+  if (ev.target === $("browserChoice")) closeBrowserChoice(null);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && browserChoiceResolve) closeBrowserChoice(null);
+});
+async function openWithBrowserChoice(command, args) {
+  const browserChoice = await chooseBrowser();
+  if (!browserChoice) return;
+  try {
+    await invoke(command, { ...args, browserChoice });
+  } catch (e) {
+    toast(String(e));
+  }
+}
+const openChannel = (userId, login) => openWithBrowserChoice("open_channel", { userId, login });
+const openVideo = (videoId) => openWithBrowserChoice("open_video", { videoId });
+const openClip = (url) => openWithBrowserChoice("open_clip", { url });
 
 // 登録した日時と、24 時間以内なら NEW を出す(この機能より前に登録したものは日時不明)
 const DAY = 86400;
@@ -91,6 +176,390 @@ const LANG = { ja: "日本語", en: "英語", zh: "中国語", "zh-hk": "中国�
 const isFollowedGame = (id) => !!settings && settings.followed_games.some((g) => g.id === id);
 const isFollowedTag = (t) => !!settings && settings.followed_tags.some((x) => x.toLowerCase() === t.toLowerCase());
 const isExcludedGame = (id) => !!settings && settings.excluded_games.some((g) => g.id === id);
+
+// サムネイル画像。読み込みに失敗したら少し待って取り直す。
+// Twitch のプレビューが未生成のときは「404_preview」画像へ転送されて表示されるため、
+// その場合も少し待って取り直す(配信開始直後や、ビデオの処理中によくある)。
+function thumbImg(src) {
+  const img = el("img", { loading: "lazy", alt: "" });
+  if (!src) return img;
+  let tries = 0;
+  const bust = (u) => u + (u.includes("?") ? "&" : "?") + "r=" + Date.now();
+  img.addEventListener("error", () => {
+    if (tries < 2) {
+      tries++;
+      setTimeout(() => { if (img.isConnected) img.src = bust(src); }, 1500 * tries);
+    } else {
+      img.remove();
+    }
+  });
+  img.addEventListener("load", () => {
+    if ((img.currentSrc || "").includes("404_preview") && tries < 3) {
+      tries++;
+      setTimeout(() => { if (img.isConnected) img.src = bust(src); }, 30000);
+    }
+  });
+  img.src = src;
+  return img;
+}
+
+// ---------------- タブ(ライブ / ビデオ / チャンネル) ----------------
+// タブを切り替えても各画面の検索条件と結果はそのまま残る(表示・非表示だけを切り替える)。
+// ライブの自動更新・通知はバックエンドで動くため、どのタブでも止まらない。
+let currentTab = "live";
+function switchTab(name) {
+  currentTab = name;
+  for (const b of document.querySelectorAll("#tabs .tab")) {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  $("tabLive").classList.toggle("hidden", name !== "live");
+  $("tabVideo").classList.toggle("hidden", name !== "video");
+  $("tabChannel").classList.toggle("hidden", name !== "channel");
+  // 並べ方・絞り込み・件数はライブ一覧のものなので、ライブタブのときだけ出す
+  for (const id of ["sort", "q", "count"]) $(id).classList.toggle("hidden", name !== "live");
+}
+for (const b of document.querySelectorAll("#tabs .tab")) {
+  b.addEventListener("click", () => switchTab(b.dataset.tab));
+}
+
+// ---------------- ビデオ・チャンネル検索 ----------------
+
+let vodCursor = null;
+let vodArgs = null;
+let vodLoading = false;
+let chanLoading = false;
+
+function showVod(title, note) {
+  $("vodResults").classList.remove("hidden");
+  $("vodHint").classList.add("hidden");
+  $("vodTitle").textContent = title;
+  $("vodNote").textContent = note || "";
+  $("vodEmpty").classList.add("hidden");
+}
+function showChan(title, note) {
+  $("chanResults").classList.remove("hidden");
+  $("chanHint").classList.add("hidden");
+  $("chanTitle").textContent = title;
+  $("chanNote").textContent = note || "";
+  $("chanEmpty").classList.add("hidden");
+}
+
+function videoCard(v) {
+  const open = () => openVideo(v.id);
+  const badges = el("div", { class: "badges" });
+  const typeLabel = { archive: "アーカイブ", highlight: "ハイライト", upload: "アップロード" }[v.video_type];
+  if (typeLabel) badges.append(el("span", { class: "badge cat", text: typeLabel }));
+  if (v.language && v.language !== "ja") badges.append(el("span", { class: "badge lang", text: LANG[v.language] || v.language }));
+  const img = thumbImg(v.thumbnail);
+  const thumb = el("div", { class: "thumb", title: "Twitch でビデオを開く", onclick: open },
+    img,
+    badges,
+    el("span", { class: "viewers plain", text: `再生 ${v.view_count.toLocaleString()}` }),
+    v.duration ? el("span", { class: "uptime", text: v.duration }) : null);
+  const when = v.published_at
+    ? new Date(v.published_at).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    : "";
+  const ngB = el("button", {
+    text: "✕ チャンネルを非表示",
+    title: "このチャンネルを今後一覧に出しません(設定から戻せます)",
+    onclick: async () => {
+      await setMark({ user_id: v.user_id, user_login: v.user_login, user_name: v.user_name, game_id: v.game_id, game_name: v.game_name, tags: null }, -1);
+      for (const c of [...$("vodGrid").children]) if (c.dataset.userId === v.user_id) c.remove();
+    },
+  });
+  const exB = v.game_id
+    ? el("button", {
+        text: "カテゴリーを除外",
+        title: `カテゴリー「${v.game_name}」を今後一覧に出しません(設定から戻せます)`,
+        onclick: async () => {
+          await excludeGame(v.game_id, v.game_name);
+          for (const c of [...$("vodGrid").children]) if (c.dataset.gameId === v.game_id) c.remove();
+        },
+      })
+    : null;
+  const cardEl = el("div", { class: "card" },
+    thumb,
+    el("div", { class: "body" },
+      el("div", { class: "name", title: `${v.user_name} を Twitch で開く`, onclick: () => openChannel(v.user_id, v.user_login) },
+        v.user_name + " ",
+        v.user_login.toLowerCase() !== v.user_name.toLowerCase() ? el("span", { class: "login", text: v.user_login }) : null),
+      el("div", { class: "game" }, el("span", { class: "gname", text: v.game_name || "カテゴリなし", title: v.game_name || "" })),
+      el("div", { class: "title", text: v.title, title: v.title }),
+      el("div", { class: "meta", text: when ? `${when} 公開` : "" }),
+      el("div", { class: "actions" },
+        el("div", { class: "actions-row" },
+          ngB, moreMenu(el("button", {text:"あとで見る", onclick:()=>bookmark({kind:"video",id:v.id,title:v.title,name:v.user_name,thumbnail:v.thumbnail,url:v.url})}), exB)))));
+  cardEl.dataset.userId = v.user_id;
+  cardEl.dataset.gameId = v.game_id || "";
+  return cardEl;
+}
+
+function clipCard(c) {
+  const open = () => openClip(c.url);
+  const card = el("div", {class:"card"}, el("div",{class:"thumb",onclick:open},thumbImg(c.thumbnail_url),el("span",{class:"viewers plain",text:`再生 ${Number(c.view_count||0).toLocaleString()}`}),el("span",{class:"uptime",text:c.duration||""})),el("div",{class:"body"},el("div",{class:"name",text:c.broadcaster_name||c.creator_name}),el("div",{class:"title",text:c.title,title:c.title}),el("div",{class:"meta",text:c.created_at?new Date(c.created_at).toLocaleDateString("ja-JP"):""}),el("div",{class:"actions"},el("div",{class:"actions-row"},moreMenu(el("button",{text:"あとで見る",onclick:()=>bookmark({kind:"video",id:c.id,title:c.title,name:c.broadcaster_name,thumbnail:c.thumbnail_url,url:c.url})}))))));
+  return card;
+}
+
+// ビデオ検索の「好きなカテゴリで」の選択肢を、設定のフォロー中カテゴリに合わせる
+function renderVodFavOptions() {
+  const sel = $("vodFav");
+  const games = settings ? settings.followed_games : [];
+  const keep = sel.value;
+  sel.replaceChildren();
+  if (!games.length) {
+    sel.append(el("option", { value: "", text: "好きなカテゴリがまだありません(カテゴリ検索で「☆ フォロー」)" }));
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  sel.append(el("option", { value: "__all__", text: `好きなカテゴリすべて(${games.length}件)` }));
+  for (const g of games) sel.append(el("option", { value: g.id, text: g.name }));
+  if (keep === "__all__" || games.some((g) => g.id === keep)) sel.value = keep;
+}
+
+function syncVodMode() {
+  const fav = $("vodMode").value === "favorite";
+  $("vodQuery").classList.toggle("hidden", fav);
+  $("vodFav").classList.toggle("hidden", !fav);
+  if (fav) renderVodFavOptions();
+}
+
+async function searchVideos(more) {
+  if (vodLoading) return;
+  vodLoading = true;
+  try {
+    let args;
+    if (more && vodArgs) {
+      args = { ...vodArgs, after: vodCursor };
+    } else if ($("vodMode").value === "favorite") {
+      // 好きなカテゴリは ID が分かっているので、名前解決を省いてそのまま渡す
+      const sel = $("vodFav");
+      if (sel.value === "__all__") {
+        if (!settings || !settings.followed_games.length) { toast("好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります"); return; }
+        args = {
+          mode: "favorite_all",
+          query: "",
+          language: $("vodLang").value || null,
+          videoType: $("vodType").value,
+          period: $("vodPeriod").value,
+          sort: $("vodSort").value,
+          after: null,
+          resolvedId: "__favorite_all__",
+          sourceLabel: null,
+        };
+      } else {
+        const game = settings && settings.followed_games.find((g) => g.id === sel.value);
+        if (!game) { toast("好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります"); return; }
+        args = {
+          mode: "category",
+          query: game.name,
+          language: $("vodLang").value || null,
+          videoType: $("vodType").value,
+          period: $("vodPeriod").value,
+          sort: $("vodSort").value,
+          after: null,
+          resolvedId: game.id,
+          sourceLabel: `カテゴリ「${game.name}」のビデオ`,
+        };
+      }
+    } else {
+      args = {
+        mode: $("vodMode").value,
+        query: $("vodQuery").value.trim(),
+        language: $("vodLang").value || null,
+        videoType: $("vodType").value,
+        period: $("vodPeriod").value,
+        sort: $("vodSort").value,
+        after: null,
+        resolvedId: null,
+        sourceLabel: null,
+      };
+      if (!args.query) { toast("探す言葉を入力してください"); return; }
+    }
+    if ($("clipMode").checked) {
+      let clipMode = args.mode, clipQuery = args.query || "", resolved = args.resolvedId;
+      if (args.mode === "favorite_all") { clipMode = "favorite_all"; clipQuery = settings.followed_games.map(g=>g.id).join(","); }
+      if (args.mode === "category") clipMode = "category";
+      const clipPage = await invoke("search_clips", {mode:clipMode, query:clipQuery, period:args.period, after:more?vodCursor:null, resolvedId:resolved});
+      const grid = $("vodGrid"); if (!more) grid.replaceChildren();
+      for (const c of clipPage.data || []) grid.append(clipCard(c));
+      vodCursor = clipPage.pagination?.cursor || null; vodArgs = args;
+      showVod("クリップ検索", "カテゴリまたはチャンネルのクリップ");
+      $("vodMore").classList.toggle("hidden", !vodCursor);
+      if (!grid.children.length) { $("vodEmpty").textContent = "クリップが見つかりませんでした。"; $("vodEmpty").classList.remove("hidden"); }
+      return;
+    }
+    const page = args.mode === "favorite_all"
+      ? await invoke("search_videos_favorite_all", {
+          language: args.language, videoType: args.videoType,
+          period: args.period, sort: args.sort, after: args.after,
+        })
+      : await invoke("search_videos", args);
+    vodArgs = { ...args, resolvedId: page.resolved_id, sourceLabel: page.source_label };
+    vodCursor = page.cursor;
+    showVod(page.source_label, page.note || "");
+    const grid = $("vodGrid");
+    if (!more) grid.replaceChildren();
+    for (const v of page.items) grid.append(videoCard(v));
+    $("vodMore").classList.toggle("hidden", !vodCursor);
+    if (grid.children.length === 0) {
+      $("vodEmpty").textContent = "条件に合うビデオは見つかりませんでした。言語や期間を変えてみてください。";
+      $("vodEmpty").classList.remove("hidden");
+    }
+  } catch (e) {
+    toast(String(e));
+  } finally {
+    vodLoading = false;
+  }
+}
+
+// Twitch の公式 API ではフォロー/解除ができない(2021年に廃止)ため、
+// ボタンは Twitch のチャンネルページを開く。フォロー中かどうかは読み取りで分かる。
+function followButton(c, open) {
+  if (status.no_login) {
+    return el("button", {
+      text: "Twitchでフォロー",
+      title: "ログインなしで使っているため、フォロー中かどうかは分かりません。押すと Twitch のチャンネルページが開きます",
+      onclick: () => { toast("Twitch のページでフォローボタンを押してください"); open(); },
+    });
+  }
+  if (!status.logged_in) {
+    return el("button", {
+      text: "Twitchでフォロー",
+      title: "ログインしていないため、フォロー中かどうかは分かりません。押すと Twitch のチャンネルページが開きます",
+      onclick: () => { toast("Twitch のページでフォローボタンを押してください"); open(); },
+    });
+  }
+  if (c.followed_known && c.followed) {
+    return el("button", {
+      class: "onb", text: "フォロー中",
+      title: "Twitch でフォロー中です。解除は Twitch のチャンネルページでできます(押すと開きます)",
+      onclick: () => { toast("解除は Twitch のページでできます。終わったら「フォロー状態を更新」を押してください"); open(); },
+    });
+  }
+  return el("button", {
+    text: "Twitchでフォロー",
+    title: "Twitch の公式 API ではフォローできないため、チャンネルページを開きます。ページのフォローボタンを押してください",
+    onclick: () => { toast("Twitch のページでフォローボタンを押してください。終わったら「フォロー状態を更新」を押すと表示に反映されます"); open(); },
+  });
+}
+
+function channelCard(c) {
+  const open = () => openChannel(c.user_id, c.login);
+  const badges = el("div", { class: "badges" });
+  badges.append(el("span", { class: "badge " + (c.is_live ? "new" : "lang"), text: c.is_live ? "配信中" : "オフライン" }));
+  if (c.liked) badges.append(el("span", { class: "badge like", text: "♥" }));
+  if (c.followed_known && c.followed) badges.append(el("span", { class: "badge", text: "フォロー中" }));
+  if (c.language && c.language !== "ja") badges.append(el("span", { class: "badge lang", text: LANG[c.language] || c.language }));
+  const img = thumbImg(c.thumbnail);
+  const thumb = el("div", { class: "thumb", title: "Twitch で開く", onclick: open }, img, badges);
+  const tags = el("div", { class: "tags", title: c.tags.join(" · ") });
+  for (const t of c.tags) {
+    tags.append(el("span", {
+      class: "tag" + (isFollowedTag(t) ? " followed" : ""), text: t,
+      title: `タグ「${t}」でチャンネルを探す`,
+      onclick: () => { $("chanQuery").value = ""; $("chanTag").value = t; searchChannels(); },
+    }));
+  }
+  const metaBits = [];
+  if (c.last_seen) metaBits.push(`最後に見かけた: ${rel(c.last_seen)}`);
+  if (c.sessions > 1) metaBits.push(`これまで ${c.sessions} 回見かけた`);
+  return el("div", { class: "card" },
+    thumb,
+    el("div", { class: "body" },
+      el("div", { class: "name", title: `${c.name} を Twitch で開く`, onclick: open },
+        c.name + " ",
+        c.login.toLowerCase() !== c.name.toLowerCase() ? el("span", { class: "login", text: c.login }) : null),
+      el("div", { class: "game" }, el("span", { class: "gname", text: c.game_name || "カテゴリなし", title: c.game_name || "" })),
+      el("div", { class: "title", text: c.title, title: c.title }),
+      tags,
+      el("div", { class: "meta", text: metaBits.join(" · "), title: metaBits.join(" · ") }),
+      el("div", { class: "actions" },
+        el("div", { class: "actions-row" },
+          el("button", {
+            class: "likeb" + (c.liked ? " on" : ""), text: c.liked ? "♥ 好き" : "♡ 好き",
+            title: "好きな配信者にする(一覧の上のほうに出て、配信開始を通知します)",
+            onclick: async (ev) => {
+              const btn = ev.currentTarget;
+              await setMark({ user_id: c.user_id, user_login: c.login, user_name: c.name, game_id: null, game_name: null, tags: c.tags }, c.liked ? 0 : 1);
+              c.liked = !c.liked;
+              btn.textContent = c.liked ? "♥ 好き" : "♡ 好き";
+              btn.classList.toggle("on", c.liked);
+            },
+          }), el("button", {text:"✕ 非表示", onclick:()=>setMark({user_id:c.user_id,user_login:c.login,user_name:c.name,game_id:null,game_name:null,tags:c.tags},-1)}),
+          moreMenu(followButton(c,open), el("button", {text:"あとで見る", onclick:()=>bookmark({kind:"channel",id:c.user_id,login:c.login,name:c.name,thumbnail:c.thumbnail})}), el("button", { text: "チャンネルを開く", onclick: open }), el("button", {
+            text: "この人のビデオ",
+            onclick: () => {
+              $("vodMode").value = "channel";
+              syncVodMode();
+              $("vodQuery").value = c.login;
+              switchTab("video");
+              searchVideos(false);
+            },
+          }))))));
+}
+
+async function searchChannels() {
+  if (chanLoading) return;
+  const query = $("chanQuery").value.trim();
+  const tag = $("chanTag").value.trim();
+  if (!query && !tag) { toast("名前かタグのどちらかを入力してください"); return; }
+  chanLoading = true;
+  try {
+    const page = await invoke("search_channels_offline", {
+      query,
+      tag,
+      language: $("chanLang").value || null,
+    });
+    showChan(
+      query ? `「${query}」のチャンネル` : `タグ「${tag}」のチャンネル`,
+      page.note);
+    const grid = $("chanGrid");
+    grid.replaceChildren();
+    for (const c of page.items) grid.append(channelCard(c));
+    if (page.items.length === 0) {
+      $("chanEmpty").textContent = "条件に合うチャンネルは見つかりませんでした。";
+      $("chanEmpty").classList.remove("hidden");
+    }
+  } catch (e) {
+    toast(String(e));
+  } finally {
+    chanLoading = false;
+  }
+}
+
+$("vodSearch").addEventListener("click", () => searchVideos(false));
+$("vodQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") searchVideos(false); });
+$("vodMode").addEventListener("change", syncVodMode);
+$("vodFav").addEventListener("change", () => searchVideos(false));
+$("chanSearch").addEventListener("click", searchChannels);
+$("chanFollowRefresh").addEventListener("click", async () => {
+  try {
+    const n = await invoke("refresh_followed");
+    toast(`フォロー中のチャンネル(${n}件)を取り直しました`);
+    if (!$("chanResults").classList.contains("hidden")) searchChannels();
+  } catch (e) {
+    toast(String(e));
+  }
+});
+for (const id of ["chanQuery", "chanTag"]) {
+  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") searchChannels(); });
+}
+$("vodMore").addEventListener("click", () => searchVideos(true));
+$("vodClose").addEventListener("click", () => {
+  $("vodResults").classList.add("hidden");
+  $("vodHint").classList.remove("hidden");
+  $("vodGrid").replaceChildren();
+  vodCursor = null;
+  vodArgs = null;
+});
+$("chanClose").addEventListener("click", () => {
+  $("chanResults").classList.add("hidden");
+  $("chanHint").classList.remove("hidden");
+  $("chanGrid").replaceChildren();
+});
 
 // ---------------- 状態表示 ----------------
 
@@ -150,10 +619,36 @@ function renderSummary() {
   else if (s.hide_followed) parts.push(`フォロー中(${status.followed_count ?? 0})は出さない`);
   if ((!s.fav_only && s.followed_games.length) || s.followed_tags.length) parts.push(`フォロー中: カテゴリ ${s.followed_games.length} 件・タグ ${s.followed_tags.length} 件`);
   $("summary").textContent = parts.join("  ·  ");
+  renderConditionChips();
   // 「好きなカテゴリで検索」の切り替えと、フォロー中のカテゴリが無いときの注意を実状態に合わせる
   $("favOnly").checked = !!s.fav_only;
   $("autoScan").checked = !!s.auto_scan;
   $("favOnlyWarn").classList.toggle("hidden", !(s.fav_only && s.followed_games.length === 0));
+  renderVodFavOptions();
+}
+
+function renderConditionChips() {
+  if (!settings) return;
+  const s = settings, box = $("conditionChips"), chips = [];
+  const add = (label, clear) => chips.push(chip(label, () => { clear(); saveNow(); }));
+  if (s.languages.length) add(`言語 ${s.languages.map(l => LANG[l] || l).join("・")}`, () => { s.languages = []; });
+  add(`視聴者 ${s.min_viewers}〜${s.max_viewers}`, () => { s.min_viewers = 0; s.max_viewers = 999999; });
+  if (s.fav_only) add("好きなカテゴリのみ", () => { s.fav_only = false; $("favOnly").checked = false; });
+  if (s.include_tags.length) add(`含むタグ: ${s.include_tags.join("・")}`, () => { s.include_tags = []; });
+  if (s.exclude_tags.length) add(`除外タグ: ${s.exclude_tags.join("・")}`, () => { s.exclude_tags = []; });
+  if (browse) add(browse.game ? `カテゴリ: ${browse.game.name}` : `タグ: ${browse.tag}`, () => { setBrowse(null); });
+  box.replaceChildren(...chips);
+  $("conditionBody").classList.toggle("hidden", !s.search_open);
+  $("conditionToggle").textContent = s.search_open ? "条件を閉じる" : "条件";
+  for (const b of $("density").querySelectorAll("button")) b.classList.toggle("on", b.dataset.density === (s.card_density || "standard"));
+  document.body.dataset.density = s.card_density || "standard";
+  renderPresets();
+}
+function renderPresets() {
+  const sel = $("presetSelect"); if (!sel) return;
+  const keep = sel.value; sel.replaceChildren(el("option", { value: "", text: "選んで適用" }));
+  (settings.presets || []).forEach((p, i) => sel.append(el("option", { value: String(i), text: p.name })));
+  if (keep && Number(keep) < (settings.presets || []).length) sel.value = keep;
 }
 
 // ---------------- 一覧 ----------------
@@ -166,6 +661,7 @@ async function loadStreams(reset) {
     const offset = reset ? 0 : shown;
     const query = $("q").value.trim();
     const page = await invoke("get_streams", { sort: $("sort").value, offset, limit: want, query: query || null });
+    currentLiveIds = new Set(page.items.map(x => x.user_id));
     const note = $("sortNote");
     note.classList.toggle("hidden", !page.no_liked);
     note.textContent = page.no_liked ? "♥ を付けた配信者がまだいないため、「♥ と似ている順」は視聴者が多い順と同じになっています。気に入った配信者に ♡ 好き を押すと、似ている配信者が上に来ます。" : "";
@@ -177,6 +673,10 @@ async function loadStreams(reset) {
       requestAnimationFrame(() => (document.querySelector("main").scrollTop = y));
     }
     for (const it of page.items) grid.append(card(it));
+    const liveLikes = page.items.filter(x => x.liked);
+    const fb = $("favoriteLive");
+    fb.classList.toggle("hidden", !liveLikes.length);
+    fb.replaceChildren(el("button", { text: `♥ 配信中 ${liveLikes.length}人 (${liveLikes.slice(0, 5).map(x => x.user_name).join("、")}${liveLikes.length > 5 ? "…" : ""})`, onclick: () => { fb.classList.toggle("selected"); document.body.classList.toggle("liked-only", fb.classList.contains("selected")); } }));
     shown += page.items.length;
     $("count").textContent = `${page.total} 件`;
     $("more").classList.toggle("hidden", shown >= page.total);
@@ -187,7 +687,7 @@ async function loadStreams(reset) {
       else if (query) empty.textContent = `「${query}」を名前・タイトルに含む配信は、今の一覧にありません。`;
       else if (!status.scanning && !status.last_scan_at && !(settings && settings.auto_scan)) empty.textContent = "自動更新はオフです。上の「⟳ 更新」を押すと、配信中の一覧を取得します。";
       else if (status.scanning || !status.last_scan_at) empty.textContent = "配信中の一覧を取得しています…";
-      else empty.textContent = "条件に合う配信は今ありません。視聴者数の範囲やタグの条件を見直してみてください。";
+      else { empty.textContent = "条件に合う配信は今ありません。条件を緩めてみてください。"; const relax=document.createElement("div"); relax.className="relax"; const mk=(label,fn)=>{const b=document.createElement("button");b.textContent=label;b.addEventListener("click",fn);relax.appendChild(b);}; mk("視聴者数を広げる",()=>{settings.max_viewers=Math.max(settings.max_viewers*2,20);saveNow();}); if(settings.fav_only) mk("好きなカテゴリのみを外す",()=>{settings.fav_only=false;$("favOnly").checked=false;saveNow();}); if(settings.exclude_tags.length) mk("除外タグを外す",()=>{settings.exclude_tags=[];saveNow();}); if(settings.include_tags.length) mk("含むタグを外す",()=>{settings.include_tags=[];saveNow();}); empty.appendChild(relax); }
     } else empty.classList.add("hidden");
   } catch (e) {
     toast(String(e));
@@ -204,9 +704,8 @@ function card(it) {
   if (it.followed) badges.append(el("span", { class: "badge", text: "フォロー中" }));
   if (it.language && it.language !== "ja") badges.append(el("span", { class: "badge lang", text: LANG[it.language] || it.language }));
 
-  const open = () => invoke("open_channel", { userId: it.user_id, login: it.user_login }).catch((e) => toast(String(e)));
-  const img = el("img", { loading: "lazy", alt: "", src: it.thumbnail });
-  img.addEventListener("error", () => img.remove());
+  const open = () => openChannel(it.user_id, it.user_login);
+  const img = thumbImg(it.thumbnail);
   const thumb = el("div", { class: "thumb", title: "Twitch で開く", onclick: open },
     img,
     badges,
@@ -251,11 +750,22 @@ function card(it) {
       tags,
       // どのカードも同じ高さにする(続けて非表示にするとき、ボタンが同じ位置に来るように)。
       // 中身が無い行も場所だけ取る。「♥ と似ている」の行は、その並べ方のときだけ取る。
-      $("sort").value === "similar" ? el("div", { class: "meta similar", text: it.similar || "", title: it.similar || "" }) : null,
+      ($("sort").value === "similar" || $("sort").value === "foryou") ? el("div", { class: "meta similar", text: it.similar || "", title: it.similar || "" }) : null,
       el("div", { class: "meta", text: metaBits.join(" · "), title: metaBits.join(" · ") }),
-      el("div", { class: "actions" },
-        el("div", { class: "actions-row" }, likeB, ngB),
-        el("div", { class: "actions-row" }, exB, hB))));
+      el("div", { class: "actions" }, el("div", { class: "actions-row" }, likeB, ngB, moreMenu(exB, hB,
+        el("button", { text: "あとで見る", onclick: () => bookmark({kind:"channel", id:it.user_id, login:it.user_login, name:it.user_name, thumbnail:it.thumbnail}) })) ))));
+}
+
+async function bookmark(item) {
+  settings.bookmarks = settings.bookmarks || [];
+  if (settings.bookmarks.some(x => x.kind === item.kind && x.id === item.id)) { toast("あとで見るに登録済みです"); return; }
+  settings.bookmarks.push(item);
+  await saveNow(); renderBookmarks(); toast("あとで見るに保存しました");
+}
+function renderBookmarks() {
+  const box = $("bookmarks"); if (!box || !settings) return;
+  const rows = [...(settings.bookmarks || [])].sort((a,b) => Number(currentLiveIds.has(b.id)) - Number(currentLiveIds.has(a.id)));
+  box.replaceChildren(...rows.map((b,i) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "動画: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks.splice(i,1);saveNow();renderBookmarks();}}))));
 }
 
 async function setMark(it, mark) {
@@ -541,6 +1051,7 @@ async function setBrowse(b) {
     toast(String(e));
   }
   renderBrowseBar();
+  if (b) switchTab("live");
   $("cats").classList.add("hidden");
   shown = 0;
   loadStreams(true);
@@ -687,6 +1198,8 @@ function renderSettings() {
   $("notifyNew").checked = s.notify_new;
   $("notifyCat").checked = s.notify_followed_cat;
   $("notifySound").checked = s.notify_sound;
+  $("quietStart").value = s.quiet_start ?? 23; $("quietEnd").value = s.quiet_end ?? 7; $("quietMode").value = s.quiet_mode || "sound";
+  $("conditionBody").classList.toggle("hidden", !s.search_open);
   // 履歴を残す期間: 無期限 / 1 日 / 日数を指定
   $("keepForever").checked = !!s.history_forever;
   $("keepDay").checked = !s.history_forever && s.history_days <= 1;
@@ -699,6 +1212,7 @@ function renderSettings() {
   const theme = ["light", "dark"].includes(s.theme) ? s.theme : "system";
   for (const r of document.querySelectorAll("[name=theme]")) r.checked = r.value === theme;
   applyTheme(theme);
+  if (document.activeElement !== $("browserPath")) $("browserPath").value = s.browser_path || "";
   $("liveQuiet").checked = s.live_quiet;
   $("liveSlow").checked = s.live_slow;
   $("liveInterval").value = s.live_interval_min;
@@ -708,6 +1222,7 @@ function renderSettings() {
   renderExGames();
   $("incTags").replaceChildren(...s.include_tags.map((t) => chip(t, () => { s.include_tags = s.include_tags.filter((x) => x !== t); saveNow(); })));
   $("exTags").replaceChildren(...s.exclude_tags.map((t) => chip(t, () => { s.exclude_tags = s.exclude_tags.filter((x) => x !== t); saveNow(); })));
+  renderBookmarks();
   renderFindTags();
   renderSummary();
 }
@@ -744,11 +1259,15 @@ function readForm() {
   s.notify_new = $("notifyNew").checked;
   s.notify_followed_cat = $("notifyCat").checked;
   s.notify_sound = $("notifySound").checked;
+  s.quiet_start = Math.max(0, Math.min(23, parseInt($("quietStart").value, 10) || 0));
+  s.quiet_end = Math.max(0, Math.min(23, parseInt($("quietEnd").value, 10) || 0));
+  s.quiet_mode = $("quietMode").value;
   s.history_forever = $("keepForever").checked;
   if ($("keepDay").checked) s.history_days = 1;
   else if ($("keepDays").checked) s.history_days = Math.min(3650, Math.max(2, parseInt($("historyDays").value, 10) || 30));
   const themeOn = document.querySelector("[name=theme]:checked");
   if (themeOn) s.theme = themeOn.value;
+  s.browser_path = $("browserPath").value.trim().replace(/^"+|"+$/g, "").trim();
   s.live_quiet = $("liveQuiet").checked;
   s.live_slow = $("liveSlow").checked;
   s.live_interval_min = parseInt($("liveInterval").value, 10) || 30;
@@ -778,7 +1297,19 @@ function saveSoon() {
   saveTimer = setTimeout(saveNow, 900);
 }
 
-for (const id of ["minV", "maxV", "interval", "historyDays", "otherLangs", "liveInterval"]) $(id).addEventListener("input", saveSoon);
+for (const id of ["minV", "maxV", "interval", "historyDays", "otherLangs", "liveInterval", "quietStart", "quietEnd", "browserPath"]) $(id).addEventListener("input", saveSoon);
+$("quietMode").addEventListener("change", saveSoon);
+$("conditionToggle").addEventListener("click", () => { settings.search_open = !settings.search_open; renderConditionChips(); saveNow(); });
+$("density").addEventListener("click", (e) => { const d = e.target.dataset.density; if (!d) return; settings.card_density = d; renderConditionChips(); saveNow(); });
+$("presetSave").addEventListener("click", () => {
+  const name = $("presetName").value.trim(); if (!name) { toast("プリセット名を入力してください"); return; }
+  settings.presets = settings.presets || [];
+  const preset = { name, min_viewers: settings.min_viewers, max_viewers: settings.max_viewers, languages: [...settings.languages], fav_only: settings.fav_only, include_tags: [...settings.include_tags], exclude_tags: [...settings.exclude_tags], sort: $("sort").value };
+  const i = settings.presets.findIndex(p => p.name === name); if (i >= 0) settings.presets[i] = preset; else settings.presets.push(preset);
+  $("presetName").value = ""; saveNow(); toast(`「${name}」を保存しました`);
+});
+$("presetSelect").addEventListener("change", () => { const p = settings.presets?.[Number($("presetSelect").value)]; if (!p) return; Object.assign(settings, { min_viewers:p.min_viewers, max_viewers:p.max_viewers, languages:p.languages, fav_only:p.fav_only, include_tags:p.include_tags, exclude_tags:p.exclude_tags }); $("sort").value = p.sort || "recommended"; renderSettings(); saveNow(); });
+$("presetDelete").addEventListener("click", () => { const i = Number($("presetSelect").value); if (!settings.presets || !settings.presets[i]) return; settings.presets.splice(i, 1); saveNow(); });
 for (const id of ["hideNoCat", "hideFollowed", "notifyFav", "notifyNew", "notifyCat", "notifySound", "liveQuiet", "liveSlow"]) $(id).addEventListener("change", () => { readForm(); saveNow(); });
 
 // 日数の欄に入力したら、「日数を指定」を選んだことにする
@@ -869,8 +1400,11 @@ for (const cb of document.querySelectorAll("[data-lang]")) cb.addEventListener("
 async function renderPeople() {
   const liked = await invoke("list_marked", { mark: 1 });
   const ng = await invoke("list_marked", { mark: -1 });
+  for (const c of liked) {
+    try { const h = await invoke("channel_history", {userId:c.user_id}); const peak = (h.hours||[]).reduce((best,n,i,a)=>n>a[best]?i:best,0); c.usual = (h.hours||[]).reduce((a,b)=>a+b,0)>=5 ? `次はいつ頃: ${peak}時台` : "次はいつ頃: まだ傾向なし"; } catch (_) { c.usual = ""; }
+  }
   const row = (c, label, mark) => el("div", { class: "person", "data-id": c.user_id },
-    el("span", { text: c.name + (c.login.toLowerCase() !== c.name.toLowerCase() ? ` (${c.login})` : "") }),
+    el("span", { text: c.name + (c.login.toLowerCase() !== c.name.toLowerCase() ? ` (${c.login})` : "") + (c.usual ? ` · ${c.usual}` : "") + (c.last_seen ? ` · 最後に見た ${new Date(c.last_seen*1000).toLocaleDateString("ja-JP")}` : "") }),
     newMark(c.marked_at),
     addedLabel(c.marked_at),
     el("button", { text: "履歴", onclick: () => openHistory(c.user_id) }),
@@ -1053,3 +1587,5 @@ document.querySelector("main").addEventListener("scroll", (e) => {
   // 配信時間と「○分前」の表示を1分ごとに更新
   setInterval(() => { if (!document.hidden) { renderStatus(); loadStreams(true); } }, 60000);
 })();
+
+document.querySelectorAll(".drawer-nav button").forEach(b=>b.addEventListener("click",()=>{const t=$(b.dataset.goto); if(t) t.scrollIntoView({behavior:"smooth",block:"start"});}));

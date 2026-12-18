@@ -19,6 +19,13 @@ fn is_zero(v: &i64) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub search_open: bool,
+    pub card_density: String,
+    pub presets: Vec<SearchPreset>,
+    pub quiet_start: u8,
+    pub quiet_end: u8,
+    pub quiet_mode: String,
+    pub bookmarks: Vec<serde_json::Value>,
     /// 「好きなカテゴリで検索」の切り替え。オンのときだけ followed_games に絞って探す。
     /// 既定はオフで、そのときは常に全体から探す(旧 mode フィールドの置き換え。
     /// 旧 settings.json の "mode" は読み込み時に無視され、全体から探す扱いになる)。
@@ -60,11 +67,19 @@ pub struct Settings {
     pub live_interval_min: u32,
     /// 自動更新(interval_min 分ごとの取得)。オフのあいだは、更新ボタンを押したときだけ取得する。
     pub auto_scan: bool,
+    /// 指定ブラウザの実行ファイルのフルパス。空なら、開く前の選択画面は出さず既定のブラウザで開く。
+    pub browser_path: String,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SearchPreset { pub name: String, pub min_viewers: u32, pub max_viewers: u32, pub languages: Vec<String>, pub fav_only: bool, pub include_tags: Vec<String>, pub exclude_tags: Vec<String>, pub sort: String }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            search_open: false, card_density: "standard".into(), presets: vec![], quiet_start: 23, quiet_end: 7, quiet_mode: "sound".into(),
+            bookmarks: vec![],
             fav_only: false,
             languages: vec!["ja".into(), "en".into(), "zh".into()],
             min_viewers: 1,
@@ -89,12 +104,19 @@ impl Default for Settings {
             live_slow: false,
             live_interval_min: 30,
             auto_scan: false,
+            browser_path: String::new(),
         }
     }
 }
 
 impl Settings {
     pub fn normalize(mut self) -> Self {
+        self.quiet_start = self.quiet_start.min(23);
+        self.quiet_end = self.quiet_end.min(23);
+        if !matches!(self.quiet_mode.as_str(), "sound" | "all") { self.quiet_mode = "sound".into(); }
+        if !matches!(self.card_density.as_str(), "standard" | "compact" | "list") { self.card_density = "standard".into(); }
+        self.presets.retain(|p| !p.name.trim().is_empty());
+        self.presets.truncate(50);
         let mut langs: Vec<String> = self
             .languages
             .iter()
@@ -117,6 +139,15 @@ impl Settings {
             self.theme = "system".into();
         }
         self.live_interval_min = self.live_interval_min.clamp(3, 180);
+        // パスをコピーしたときに付く前後の空白と引用符を外す。長すぎる値は設定として受け付けない。
+        self.browser_path = self
+            .browser_path
+            .trim()
+            .trim_matches('"')
+            .trim()
+            .chars()
+            .take(1024)
+            .collect();
         let clean = |v: &Vec<String>| {
             let mut out: Vec<String> = Vec::new();
             for t in v {
@@ -375,6 +406,17 @@ mod tests {
         assert_eq!(s.history_days, 365);
         assert!(!s.history_forever);
         assert_eq!(s.theme, "system");
+        assert_eq!(s.browser_path, "");
+    }
+
+    #[test]
+    fn browser_path_is_trimmed_and_unquoted() {
+        let s = Settings {
+            browser_path: "  \"C:\\Program Files\\Browser\\browser.exe\"  ".into(),
+            ..Settings::default()
+        }
+        .normalize();
+        assert_eq!(s.browser_path, r"C:\Program Files\Browser\browser.exe");
     }
 
     #[test]

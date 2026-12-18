@@ -653,6 +653,62 @@ impl Twitch {
             .await?;
         Ok(v["data"].clone())
     }
+
+    /// 名前でチャンネルを探す。live_only=false なので、配信していないチャンネルも返る。
+    /// ただし照合はログイン名・表示名の前方一致だけ(タグでは引けない)。
+    pub async fn search_channels(&self, query: &str, first: u32) -> Result<Value, String> {
+        let v = self
+            .get(
+                "search/channels",
+                &[
+                    ("query", query.to_string()),
+                    ("live_only", "false".to_string()),
+                    ("first", first.clamp(1, 100).to_string()),
+                ],
+            )
+            .await?;
+        Ok(v["data"].clone())
+    }
+
+    /// ビデオ(アーカイブ等)の一覧。id / user_id / game_id のどれか1つが要る。
+    /// 応答全体(data と pagination)をそのまま返す。
+    pub async fn videos(&self, query: &[(&str, String)]) -> Result<Value, String> {
+        self.get("videos", query).await
+    }
+
+    /// ID を100件ずつに分けて呼び、data をつないで返す。param は繰り返し指定できる名前。
+    async fn get_by_ids(
+        &self,
+        path: &str,
+        param: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        for chunk in ids.chunks(100) {
+            let q: Vec<(&str, String)> =
+                chunk.iter().map(|id| (param, id.clone())).collect();
+            let v = self.get(path, &q).await?;
+            if let Some(arr) = v["data"].as_array() {
+                out.extend(arr.iter().cloned());
+            }
+        }
+        Ok(out)
+    }
+
+    /// チャンネルの現在の設定(タグ・言語・カテゴリ)。配信していなくても取れる。
+    pub async fn channels_by_ids(&self, ids: &[String]) -> Result<Vec<Value>, String> {
+        self.get_by_ids("channels", "broadcaster_id", ids).await
+    }
+
+    /// 指定したチャンネルのうち、今配信しているものだけが返る。
+    pub async fn streams_by_ids(&self, ids: &[String]) -> Result<Vec<Value>, String> {
+        self.get_by_ids("streams", "user_id", ids).await
+    }
+
+    /// ユーザーの基本情報(プロフィール画像など)。
+    pub async fn users_by_ids(&self, ids: &[String]) -> Result<Vec<Value>, String> {
+        self.get_by_ids("users", "id", ids).await
+    }
 }
 
 #[cfg(test)]
