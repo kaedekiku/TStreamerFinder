@@ -348,7 +348,14 @@ async fn run_chain(
         }
         let v = tw.get("streams", &q).await?;
         pages += 1;
-        let data: Vec<HelixStream> = serde_json::from_value(v["data"].clone()).unwrap_or_default();
+        let (data, bad) = crate::twitch::parse_streams(&v["data"]);
+        if bad > 0 {
+            log(&format!(
+                "配信の一覧のうち {bad} 件を読み取れなかったので、飛ばしました(ほかの {} 件は使います)",
+                data.len()
+            ));
+        }
+        let raw_len = v["data"].as_array().map(|a| a.len()).unwrap_or(0);
         let all_below = !data.is_empty() && data.iter().all(|d| d.viewer_count < s.min_viewers);
         for d in data.iter() {
             lowest = Some(lowest.map_or(d.viewer_count, |l| l.min(d.viewer_count)));
@@ -361,7 +368,8 @@ async fn run_chain(
             .as_str()
             .filter(|c| !c.is_empty())
             .map(|c| c.to_string());
-        if data.is_empty() || after.is_none() {
+        // 最後のページかは、読めた件数ではなく、届いた件数で決める(全部読めなかったページで止めないように)
+        if raw_len == 0 || after.is_none() {
             break;
         }
         if s.min_viewers > 0 && all_below {
@@ -1012,9 +1020,17 @@ pub fn play_sound(data_dir: &std::path::Path, sound: Sound) {
     }
     std::thread::spawn(move || {
         use std::os::windows::process::CommandExt;
+        // 途中でパニックしても、再生中の印を必ず戻す(戻らないと、以後は音が鳴らなくなる)
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) {
+                SOUND_PLAYING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _release = Release;
         // パスは環境変数で渡す(日本語パスや引用符のエスケープを避けるため)。
         // CREATE_NO_WINDOW: 通知のたびにコンソール窓が出ないようにする。
-        let out = std::process::Command::new("powershell")
+        let child = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1022,13 +1038,49 @@ pub fn play_sound(data_dir: &std::path::Path, sound: Sound) {
                 "(New-Object System.Media.SoundPlayer $env:TSF_SOUND_PATH).PlaySync()",
             ])
             .env("TSF_SOUND_PATH", &path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .creation_flags(0x0800_0000)
-            .output();
-        if let Err(e) = out {
-            log(&format!("通知の音声を再生できませんでした: {e}"));
+            .spawn();
+        match child {
+            Err(e) => log(&format!("通知の音声を再生できませんでした: {e}")),
+            Ok(child) => match wait_or_kill(child, SOUND_TIMEOUT) {
+                Ok(Some(st)) if st.success() => {}
+                Ok(Some(st)) => log(&format!(
+                    "通知の音声を再生できませんでした(終了コード {})",
+                    st.code().map_or("なし".into(), |c| c.to_string())
+                )),
+                Ok(None) => log(&format!(
+                    "通知の音声の再生が {} 秒で終わらなかったので、止めました",
+                    SOUND_TIMEOUT.as_secs()
+                )),
+                Err(e) => log(&format!("通知の音声の再生を見届けられませんでした: {e}")),
+            },
         }
-        SOUND_PLAYING.store(false, Ordering::SeqCst);
     });
+}
+
+/// 通知の音声を待つ上限。前は上限が無く、PowerShell が戻らないと以後ずっと音が鳴らなかった。
+const SOUND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 子のプロセスを上限まで待つ。終われば終了の状態を、上限を過ぎたら止めて None を返す。
+fn wait_or_kill(
+    mut child: std::process::Child,
+    limit: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(Some(st));
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn notify(
@@ -1378,5 +1430,32 @@ mod tests {
         // 音源が無い枠では、再生中の印も立てない(次の再生を塞がない)
         play_sound(&dir, Sound::Fav);
         assert!(!SOUND_PLAYING.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn process_that_does_not_finish_is_stopped_at_the_limit() {
+        use std::os::windows::process::CommandExt;
+        // 戻ってこない再生の代わりに、5 秒かかる ping を 0.3 秒で止める
+        let child = std::process::Command::new("ping")
+            .args(["-n", "6", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .expect("spawn ping");
+        let start = std::time::Instant::now();
+        assert!(wait_or_kill(child, Duration::from_millis(300))
+            .expect("wait")
+            .is_none());
+        assert!(start.elapsed() < Duration::from_secs(3), "上限で止まる");
+        // すぐ終わるものは、終了の状態を返す
+        let quick = std::process::Command::new("cmd")
+            .args(["/C", "exit 3"])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .expect("spawn cmd");
+        let st = wait_or_kill(quick, Duration::from_secs(10))
+            .expect("wait")
+            .expect("finished");
+        assert_eq!(st.code(), Some(3));
     }
 }

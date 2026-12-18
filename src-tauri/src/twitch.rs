@@ -61,6 +61,21 @@ pub struct HelixStream {
     pub thumbnail_url: String,
 }
 
+/// Helix の配信の一覧(`data` の配列)を 1 件ずつ読む。読めなかった件数も返す。
+/// 前は配列ごと読んでいたので、1 件でも型に合わない値(null など)があるとページ全体が空になり、
+/// そのページを最後のページと見なして、取得が途中で終わっていた。
+pub fn parse_streams(data: &serde_json::Value) -> (Vec<HelixStream>, usize) {
+    let mut ok = vec![];
+    let mut bad = 0;
+    for item in data.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        match serde_json::from_value::<HelixStream>(item.clone()) {
+            Ok(st) => ok.push(st),
+            Err(_) => bad += 1,
+        }
+    }
+    (ok, bad)
+}
+
 /// data/client_secret.txt の状態。中身を表示や記録に出さないよう、Debug も Serialize も付けない。
 enum SecretFile {
     /// ファイルが無い(ログインして使う)
@@ -1032,5 +1047,23 @@ mod tests {
         assert_eq!(clean_key(""), None);
         assert_eq!(clean_key("abc 123"), None);
         assert_eq!(clean_key("abc\n123"), None);
+    }
+
+    #[test]
+    fn one_bad_stream_does_not_empty_the_page() {
+        let data = serde_json::json!([
+            {"user_id": "1", "viewer_count": 5, "game_id": "10"},
+            {"user_id": "2", "viewer_count": null},
+            {"user_id": "3", "viewer_count": 7, "tags": null},
+            "壊れた値"
+        ]);
+        let (ok, bad) = parse_streams(&data);
+        assert_eq!(
+            ok.iter().map(|s| s.user_id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "3"]
+        );
+        assert_eq!(bad, 2);
+        // data が配列でないときは 0 件
+        assert_eq!(parse_streams(&serde_json::Value::Null).0.len(), 0);
     }
 }
