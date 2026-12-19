@@ -14,7 +14,7 @@ allow = [
     "CC0-1.0",
     "Zlib",
     "MPL-2.0",
-    "LGPL-2.1-or-later",        # NOT GPL; weak copyleft, library-safe
+    # LGPL is not allowed: Rust links crates statically into the exe, which makes LGPL hard to comply with.
     "CDLA-Permissive-2.0",      # Community Data License Agreement — permissive (webpki-roots)
 ]
 

@@ -2,6 +2,7 @@
   "name": "tstreamerfinder",
   "private": true,
   "version": "0.5.1",
+  "license": "MIT",
   "scripts": {
     "tauri": "tauri",
     "build": "tauri build --no-bundle",
