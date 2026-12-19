@@ -81,7 +81,14 @@ header {
 .status.err { color: var(--error); }
 .summary { padding: 6px 14px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
 .summary.chips { display:flex; gap:6px; flex-wrap:wrap; }
-#favoriteLive.selected button { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#favoriteLive:not(.hidden) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fav-live, .fav-next { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.fav-chip { padding: 2px 8px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); cursor: pointer; }
+.fav-chip:hover { border-color: var(--accent); }
+.fav-sub { color: var(--muted); }
+.fav-next-head { color: var(--muted); }
+.fav-next-item { padding: 1px 6px; border-radius: 10px; border: 1px dashed var(--line); }
+#favoriteLive.selected button.fav-toggle { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .live-tools { padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); }
 
 main { flex: 1; overflow-y: auto; padding: 14px; }

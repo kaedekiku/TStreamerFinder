@@ -735,10 +735,8 @@ async function loadStreams(reset) {
     for (const it of page.items) grid.append(card(it));
     // ♥ 配信中の帯は、ページに分ける前の全体から作る(続きを読んでも数が変わらないように)
     const liveLikes = page.liked_live;
-    const fb = $("favoriteLive");
-    fb.classList.toggle("hidden", !liveLikes.length);
-    fb.classList.toggle("selected", likedOnly);
-    fb.replaceChildren(el("button", { text: `♥ 配信中 ${liveLikes.length}人 (${liveLikes.slice(0, 5).map(x => x.user_name).join("、")}${liveLikes.length > 5 ? "…" : ""})`, "aria-pressed": String(likedOnly), title: likedOnly ? "押すと、ほかの配信も出します" : "押すと、♥ の配信者だけを出します", onclick: () => { likedOnly = !likedOnly; shown = 0; loadStreams(true); } }));
+    if (reset) await refreshLikedNext();
+    renderFavoriteBand(liveLikes);
     // ♥ の配信が無くなったら、♥ だけの表示も外す(外す手段が無いまま空の一覧が残らないように)
     if (likedOnly && !liveLikes.length) { likedOnly = false; fb.classList.remove("selected"); setTimeout(() => { shown = 0; loadStreams(true); }, 0); }
     shown += page.items.length;
@@ -764,6 +762,58 @@ async function loadStreams(reset) {
       scheduleReload(0);
     }
   }
+}
+
+// ♥ の配信者が次に配信しそうな時(liked_next)。数分ごとか、♥ を付け外ししたときだけ読み直す
+let likedNext = [];
+let likedNextAt = 0;
+async function refreshLikedNext(force) {
+  if (!force && Date.now() - likedNextAt < 5 * 60 * 1000) return;
+  try {
+    likedNext = await invoke("liked_next");
+    likedNextAt = Date.now();
+  } catch (_) {
+    // 読めなくても一覧は出す(帯の「次はいつ頃」が出ないだけ)
+  }
+}
+
+// 「次はいつ頃」の短い表示(今日 21時台 / 明日 9時台 / 水曜 20時台)
+const WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"];
+function nextLabel(n) {
+  const at = new Date(n.at * 1000);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(at); day.setHours(0, 0, 0, 0);
+  const days = Math.round((day - today) / 86400000);
+  const d = days <= 0 ? "今日" : days === 1 ? "明日" : `${WEEKDAYS[n.weekday]}曜`;
+  return `${d} ${n.hour}時台`;
+}
+function nextTitle(n) {
+  return `記録のある配信 ${n.total} 回のうち ${n.hits} 回が、${WEEKDAYS[n.weekday]}曜の ${n.hour}時台に始まっています(目安です)`;
+}
+
+// ♥ 配信中の帯: 配信中の ♥ を名前で並べ(押すと開く)、配信していない ♥ の「次はいつ頃」を近い順に添える
+function renderFavoriteBand(liveLikes) {
+  const fb = $("favoriteLive");
+  const liveIds = new Set(liveLikes.map(x => x.user_id));
+  const upcoming = likedNext.filter(n => !liveIds.has(n.user_id)).slice(0, 8);
+  fb.classList.toggle("hidden", !liveLikes.length && !upcoming.length);
+  fb.classList.toggle("selected", likedOnly);
+  const kids = [];
+  if (liveLikes.length) {
+    kids.push(el("button", { class: "fav-toggle", text: `♥ 配信中 ${liveLikes.length}人`, "aria-pressed": String(likedOnly), title: likedOnly ? "押すと、ほかの配信も出します" : "押すと、♥ の配信者だけを出します", onclick: () => { likedOnly = !likedOnly; shown = 0; loadStreams(true); } }));
+    const live = el("span", { class: "fav-live" });
+    for (const x of liveLikes) {
+      live.append(el("span", { class: "fav-chip", title: `${x.user_name} を Twitch で開く${x.game_name ? `(${x.game_name})` : ""}`, onclick: () => openChannel(x.user_id, x.user_login) },
+        x.user_name, el("span", { class: "fav-sub", text: ` ${x.viewer_count}人 · ${uptime(x.started_at)}` })));
+    }
+    kids.push(live);
+  }
+  if (upcoming.length) {
+    const next = el("span", { class: "fav-next" }, el("span", { class: "fav-next-head", text: "次はいつ頃:" }));
+    for (const n of upcoming) next.append(el("span", { class: "fav-next-item", title: nextTitle(n), text: `${n.name} ${nextLabel(n)}` }));
+    kids.push(next);
+  }
+  fb.replaceChildren(...kids);
 }
 
 // 取得の途中経過などで一覧を作り直す。続けて届いたものはまとめて、多くても 3 秒に 1 回にする。
@@ -909,6 +959,7 @@ async function setMark(it, mark) {
     toast(mark > 0 ? `${it.user_name} を ♥ にしました` : `${it.user_name} の ♥ を外しました`);
   }
   if (!$("settings").classList.contains("hidden")) renderPeople();
+  refreshLikedNext(true);
   return true;
 }
 
@@ -1551,8 +1602,12 @@ async function renderPeople() {
   const liked = await safeInvoke("list_marked", { mark: 1 }, "♥ の配信者の一覧を読めませんでした");
   const ng = await safeInvoke("list_marked", { mark: -1 }, "非表示にしたチャンネルの一覧を読めませんでした");
   if (liked === FAILED || ng === FAILED) return;
+  // 次はいつ頃: 前は ♥ の人数分だけ履歴を読んでいた。まとめて 1 回で読む(記録が少ない人には出さない)
+  await refreshLikedNext(true);
+  const nextById = new Map(likedNext.map(n => [n.user_id, n]));
   for (const c of liked) {
-    try { const h = await invoke("channel_history", {userId:c.user_id}); const peak = (h.hours||[]).reduce((best,n,i,a)=>n>a[best]?i:best,0); c.usual = (h.hours||[]).reduce((a,b)=>a+b,0)>=5 ? `次はいつ頃: ${peak}時台` : "次はいつ頃: まだ傾向なし"; } catch (_) { c.usual = ""; }
+    const n = nextById.get(c.user_id);
+    c.usual = n ? `次はいつ頃: ${nextLabel(n)}` : "";
   }
   const row = (c, label, mark) => el("div", { class: "person", "data-id": c.user_id },
     el("span", {}, c.name + (c.login.toLowerCase() !== c.name.toLowerCase() ? ` (${c.login})` : "") + (c.usual ? ` · ${c.usual}` : "") + (c.last_seen ? ` · 最後に見た ${new Date(c.last_seen*1000).toLocaleDateString("ja-JP")}` : ""),
