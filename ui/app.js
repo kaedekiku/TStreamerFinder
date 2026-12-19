@@ -331,7 +331,7 @@ function videoCard(v) {
       el("div", { class: "name", title: `${v.user_name} を Twitch で開く`, onclick: () => openChannel(v.user_id, v.user_login) },
         v.user_name + " ",
         v.user_login.toLowerCase() !== v.user_name.toLowerCase() ? el("span", { class: "login", text: v.user_login }) : null),
-      el("div", { class: "game" }, el("span", { class: "gname", text: v.game_name || "カテゴリなし", title: v.game_name || "" })),
+      el("div", { class: "game" }, el("span", { class: "gname", text: v.game_name || "カテゴリーなし", title: v.game_name || "" })),
       el("div", { class: "title", text: v.title, title: v.title }),
       el("div", { class: "meta", text: when ? `${when} 公開` : "" }),
       el("div", { class: "actions" },
@@ -348,19 +348,19 @@ function clipCard(c) {
   return card;
 }
 
-// ビデオ検索の「好きなカテゴリで」の選択肢を、設定のフォロー中カテゴリに合わせる
+// ビデオ検索の「好きなカテゴリーで」の選択肢を、設定のフォロー中カテゴリーに合わせる
 function renderVodFavOptions() {
   const sel = $("vodFav");
   const games = settings ? settings.followed_games : [];
   const keep = sel.value;
   sel.replaceChildren();
   if (!games.length) {
-    sel.append(el("option", { value: "", text: "好きなカテゴリがまだありません(カテゴリ検索で「☆ フォロー」)" }));
+    sel.append(el("option", { value: "", text: "好きなカテゴリーがまだありません(カテゴリー検索で「☆ フォロー」)" }));
     sel.disabled = true;
     return;
   }
   sel.disabled = false;
-  sel.append(el("option", { value: "__all__", text: `好きなカテゴリすべて(${games.length}件)` }));
+  sel.append(el("option", { value: "__all__", text: `好きなカテゴリーすべて(${games.length}件)` }));
   for (const g of games) sel.append(el("option", { value: g.id, text: g.name }));
   if (keep === "__all__" || games.some((g) => g.id === keep)) sel.value = keep;
 }
@@ -380,10 +380,10 @@ async function searchVideos(more) {
     if (more && vodArgs) {
       args = { ...vodArgs, after: vodCursor };
     } else if ($("vodMode").value === "favorite") {
-      // 好きなカテゴリは ID が分かっているので、名前解決を省いてそのまま渡す
+      // 好きなカテゴリーは ID が分かっているので、名前解決を省いてそのまま渡す
       const sel = $("vodFav");
       if (sel.value === "__all__") {
-        if (!settings || !settings.followed_games.length) { toast("好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります"); return; }
+        if (!settings || !settings.followed_games.length) { toast("好きなカテゴリーがまだありません。カテゴリー検索で「☆ フォロー」を押すと入ります"); return; }
         args = {
           mode: "favorite_all",
           query: "",
@@ -397,7 +397,7 @@ async function searchVideos(more) {
         };
       } else {
         const game = settings && settings.followed_games.find((g) => g.id === sel.value);
-        if (!game) { toast("好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります"); return; }
+        if (!game) { toast("好きなカテゴリーがまだありません。カテゴリー検索で「☆ フォロー」を押すと入ります"); return; }
         args = {
           mode: "category",
           query: game.name,
@@ -407,7 +407,7 @@ async function searchVideos(more) {
           sort: $("vodSort").value,
           after: null,
           resolvedId: game.id,
-          sourceLabel: `カテゴリ「${game.name}」のビデオ`,
+          sourceLabel: `カテゴリー「${game.name}」のビデオ`,
         };
       }
     } else {
@@ -432,7 +432,7 @@ async function searchVideos(more) {
       const grid = $("vodGrid"); if (!more) grid.replaceChildren();
       for (const c of clipPage.data || []) grid.append(clipCard(c));
       vodCursor = clipPage.pagination?.cursor || null; vodArgs = args;
-      showVod("クリップ検索", "カテゴリまたはチャンネルのクリップ");
+      showVod("クリップ検索", "カテゴリーまたはチャンネルのクリップ");
       $("vodMore").classList.toggle("hidden", !vodCursor);
       if (!grid.children.length) { $("vodEmpty").textContent = "クリップが見つかりませんでした。"; $("vodEmpty").classList.remove("hidden"); }
       return;
@@ -466,14 +466,14 @@ async function searchVideos(more) {
 function followButton(c, open) {
   if (status.no_login) {
     return el("button", {
-      text: "Twitchでフォロー",
+      text: "Twitch でフォロー",
       title: "ログインなしで使っているため、フォロー中かどうかは分かりません。押すと Twitch のチャンネルページが開きます",
       onclick: () => { toast("Twitch のページでフォローボタンを押してください"); open(); },
     });
   }
   if (!status.logged_in) {
     return el("button", {
-      text: "Twitchでフォロー",
+      text: "Twitch でフォロー",
       title: "ログインしていないため、フォロー中かどうかは分かりません。押すと Twitch のチャンネルページが開きます",
       onclick: () => { toast("Twitch のページでフォローボタンを押してください"); open(); },
     });
@@ -486,7 +486,7 @@ function followButton(c, open) {
     });
   }
   return el("button", {
-    text: "Twitchでフォロー",
+    text: "Twitch でフォロー",
     title: "Twitch の公式 API ではフォローできないため、チャンネルページを開きます。ページのフォローボタンを押してください",
     onclick: () => { toast("Twitch のページでフォローボタンを押してください。終わったら「フォロー状態を更新」を押すと表示に反映されます"); open(); },
   });
@@ -518,7 +518,7 @@ function channelCard(c) {
       el("div", { class: "name", title: `${c.name} を Twitch で開く`, onclick: open },
         c.name + " ",
         c.login.toLowerCase() !== c.name.toLowerCase() ? el("span", { class: "login", text: c.login }) : null),
-      el("div", { class: "game" }, el("span", { class: "gname", text: c.game_name || "カテゴリなし", title: c.game_name || "" })),
+      el("div", { class: "game" }, el("span", { class: "gname", text: c.game_name || "カテゴリーなし", title: c.game_name || "" })),
       el("div", { class: "title", text: c.title, title: c.title }),
       tags,
       el("div", { class: "meta", text: metaBits.join(" · "), title: metaBits.join(" · ") }),
@@ -534,7 +534,7 @@ function channelCard(c) {
               btn.textContent = c.liked ? "♥ 好き" : "♡ 好き";
               btn.classList.toggle("on", c.liked);
             },
-          }), el("button", {text:"✕ 非表示", onclick:()=>setMark({user_id:c.user_id,user_login:c.login,user_name:c.name,game_id:null,game_name:null,tags:c.tags},-1)}),
+          }), el("button", {text:"✕ チャンネルを非表示", title:"このチャンネルを今後一覧に出しません(設定から戻せます)", onclick:()=>setMark({user_id:c.user_id,user_login:c.login,user_name:c.name,game_id:null,game_name:null,tags:c.tags},-1)}),
           moreMenu(followButton(c,open), el("button", {text:"あとで見る", onclick:()=>bookmark({kind:"channel",id:c.user_id,login:c.login,name:c.name,thumbnail:c.thumbnail})}), el("button", { text: "チャンネルを開く", onclick: open }), el("button", {
             text: "この人のビデオ",
             onclick: () => {
@@ -659,8 +659,8 @@ function renderSummary() {
   if (!settings) return;
   const s = settings;
   const parts = [];
-  if (s.fav_only && s.followed_games.length) parts.push(`好きなカテゴリ ${s.followed_games.length} 件から`);
-  else if (s.fav_only) parts.push("好きなカテゴリで検索(まだ無いので全体から)");
+  if (s.fav_only && s.followed_games.length) parts.push(`好きなカテゴリー ${s.followed_games.length} 件から`);
+  else if (s.fav_only) parts.push("好きなカテゴリーで検索(まだ無いので全体から)");
   else parts.push("選んだ言語の配信全体から");
   parts.push(`言語: ${s.languages.map((l) => LANG[l] || l).join("・")}`);
   parts.push(`視聴者 ${s.min_viewers}〜${s.max_viewers} 人`);
@@ -669,10 +669,10 @@ function renderSummary() {
   if (s.exclude_tags.length) parts.push(`除外タグ ${s.exclude_tags.length} 件`);
   if (status.no_login) parts.push("ログインなし");
   else if (s.hide_followed) parts.push(`フォロー中(${status.followed_count ?? 0})は出さない`);
-  if ((!s.fav_only && s.followed_games.length) || s.followed_tags.length) parts.push(`フォロー中: カテゴリ ${s.followed_games.length} 件・タグ ${s.followed_tags.length} 件`);
+  if ((!s.fav_only && s.followed_games.length) || s.followed_tags.length) parts.push(`フォロー中: カテゴリー ${s.followed_games.length} 件・タグ ${s.followed_tags.length} 件`);
   $("summary").textContent = parts.join("  ·  ");
   renderConditionChips();
-  // 「好きなカテゴリで検索」の切り替えと、フォロー中のカテゴリが無いときの注意を実状態に合わせる
+  // 「好きなカテゴリーで検索」の切り替えと、フォロー中のカテゴリーが無いときの注意を実状態に合わせる
   $("favOnly").checked = !!s.fav_only;
   $("autoScan").checked = !!s.auto_scan;
   $("favOnlyWarn").classList.toggle("hidden", !(s.fav_only && s.followed_games.length === 0));
@@ -685,10 +685,10 @@ function renderConditionChips() {
   const add = (label, clear) => chips.push(chip(label, () => { clear(); saveNow(); }));
   if (s.languages.length) add(`言語 ${s.languages.map(l => LANG[l] || l).join("・")}`, () => { s.languages = []; });
   add(`視聴者 ${s.min_viewers}〜${s.max_viewers}`, () => { s.min_viewers = 0; s.max_viewers = 999999; });
-  if (s.fav_only) add("好きなカテゴリのみ", () => { s.fav_only = false; $("favOnly").checked = false; });
+  if (s.fav_only) add("好きなカテゴリーのみ", () => { s.fav_only = false; $("favOnly").checked = false; });
   if (s.include_tags.length) add(`含むタグ: ${s.include_tags.join("・")}`, () => { s.include_tags = []; });
   if (s.exclude_tags.length) add(`除外タグ: ${s.exclude_tags.join("・")}`, () => { s.exclude_tags = []; });
-  if (browse) add(browse.game ? `カテゴリ: ${browse.game.name}` : `タグ: ${browse.tag}`, () => { setBrowse(null); });
+  if (browse) add(browse.game ? `カテゴリー: ${browse.game.name}` : `タグ: ${browse.tag}`, () => { setBrowse(null); });
   box.replaceChildren(...chips);
   $("conditionBody").classList.toggle("hidden", !s.search_open);
   $("conditionToggle").textContent = s.search_open ? "条件を閉じる" : "条件";
@@ -757,7 +757,7 @@ async function loadStreams(reset) {
       else if (query) empty.textContent = `「${query}」を名前・タイトルに含む配信は、今の一覧にありません。`;
       else if (!status.scanning && !status.last_scan_at && !(settings && settings.auto_scan)) empty.textContent = "自動更新はオフです。上の「⟳ 更新」を押すと、配信中の一覧を取得します。";
       else if (status.scanning || !status.last_scan_at) empty.textContent = "配信中の一覧を取得しています…";
-      else { empty.textContent = "条件に合う配信は今ありません。条件を緩めてみてください。"; const relax=document.createElement("div"); relax.className="relax"; const mk=(label,fn)=>{const b=document.createElement("button");b.textContent=label;b.addEventListener("click",fn);relax.appendChild(b);}; mk("視聴者数を広げる",()=>{settings.max_viewers=Math.max(settings.max_viewers*2,20);saveNow();}); if(settings.fav_only) mk("好きなカテゴリのみを外す",()=>{settings.fav_only=false;$("favOnly").checked=false;saveNow();}); if(settings.exclude_tags.length) mk("除外タグを外す",()=>{settings.exclude_tags=[];saveNow();}); if(settings.include_tags.length) mk("含むタグを外す",()=>{settings.include_tags=[];saveNow();}); empty.appendChild(relax); }
+      else { empty.textContent = "条件に合う配信は今ありません。条件を緩めてみてください。"; const relax=document.createElement("div"); relax.className="relax"; const mk=(label,fn)=>{const b=document.createElement("button");b.textContent=label;b.addEventListener("click",fn);relax.appendChild(b);}; mk("視聴者数を広げる",()=>{settings.max_viewers=Math.max(settings.max_viewers*2,20);saveNow();}); if(settings.fav_only) mk("好きなカテゴリーのみを外す",()=>{settings.fav_only=false;$("favOnly").checked=false;saveNow();}); if(settings.exclude_tags.length) mk("除外タグを外す",()=>{settings.exclude_tags=[];saveNow();}); if(settings.include_tags.length) mk("含むタグを外す",()=>{settings.include_tags=[];saveNow();}); empty.appendChild(relax); }
     } else empty.classList.add("hidden");
   } catch (e) {
     toast(String(e));
@@ -847,7 +847,7 @@ function refreshTimes() {
 function card(it) {
   const badges = el("div", { class: "badges" });
   if (it.liked) badges.append(el("span", { class: "badge like", text: "♥" }));
-  if (it.fav_category) badges.append(el("span", { class: "badge cat", text: "★カテゴリ", title: "フォロー中のカテゴリ・タグの配信" }));
+  if (it.fav_category) badges.append(el("span", { class: "badge cat", text: "★カテゴリー", title: "フォロー中のカテゴリー・タグの配信" }));
   if (it.is_new) badges.append(el("span", { class: "badge new", text: "NEW", title: "最近初めて見つかった配信者" }));
   if (it.followed) badges.append(el("span", { class: "badge", text: "フォロー中" }));
   if (it.language && it.language !== "ja") badges.append(el("span", { class: "badge lang", text: LANG[it.language] || it.language }));
@@ -889,7 +889,7 @@ function card(it) {
       el("div", { class: "name", title: `${it.user_name} を Twitch で開く`, onclick: open }, it.user_name + " ",
         it.user_login.toLowerCase() !== it.user_name.toLowerCase() ? el("span", { class: "login", text: it.user_login }) : null),
       el("div", { class: "game" },
-        el("span", { class: "gname", text: it.game_name || "カテゴリなし", title: it.game_name || "" }),
+        el("span", { class: "gname", text: it.game_name || "カテゴリーなし", title: it.game_name || "" }),
         it.game_id ? el("button", {
           class: "catb" + (isFollowedGame(it.game_id) ? " on" : ""),
           text: isFollowedGame(it.game_id) ? "★" : "☆",
@@ -932,7 +932,7 @@ async function openRaid() {
     el("div", { class: "raid-main" },
       el("div", { class: "raid-name" }, c.user_name + " ",
         c.user_login.toLowerCase() !== c.user_name.toLowerCase() ? el("span", { class: "login", text: c.user_login }) : null),
-      el("div", { class: "raid-sub", title: c.title, text: [c.game_name || "カテゴリなし", uptime(c.started_at), c.reasons.join("・"), c.memo ? `メモ: ${c.memo}` : ""].filter(Boolean).join(" · ") })),
+      el("div", { class: "raid-sub", title: c.title, text: [c.game_name || "カテゴリーなし", uptime(c.started_at), c.reasons.join("・"), c.memo ? `メモ: ${c.memo}` : ""].filter(Boolean).join(" · ") })),
     el("button", { text: "Twitch で開く", onclick: () => openChannel(c.user_id, c.user_login) }),
     el("button", { text: "/raid をコピー", title: `「/raid ${c.user_login}」をコピーします。Twitch のチャットに貼り付けて送るとレイドできます`, onclick: () => copyRaid(c) }))));
 }
@@ -991,12 +991,12 @@ async function bookmark(item) {
 function renderBookmarks() {
   const box = $("bookmarks"); if (!box || !settings) return;
   const rows = [...(settings.bookmarks || [])].sort((a,b) => Number(currentLiveIds.has(b.id)) - Number(currentLiveIds.has(a.id)));
-  box.replaceChildren(...rows.map((b) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "動画: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks = (settings.bookmarks || []).filter(x => !(x.kind === b.kind && x.id === b.id));saveNow();renderBookmarks();}}))));
+  box.replaceChildren(...rows.map((b) => el("div", {class:"person"}, el("span", {text:(b.kind === "video" ? "ビデオ: " : currentLiveIds.has(b.id) ? "配信中: " : "配信者: ") + (b.title || b.name || b.id)}), el("button", {text:"開く", onclick:()=>b.kind === "video" ? (b.url && b.url.includes("clips.twitch.tv") ? openClip(b.url) : openVideo(b.id)) : openChannel(b.id,b.login)}), el("button", {text:"削除", onclick:()=>{settings.bookmarks = (settings.bookmarks || []).filter(x => !(x.kind === b.kind && x.id === b.id));saveNow();renderBookmarks();}}))));
 }
 
 // ♥・非表示を付ける・外す。できたら true を返す(失敗したときは理由を知らせる)。
 async function setMark(it, mark) {
-  // カードから押したときは、その配信のカテゴリとタグも残す(「♥ と似ている順」の材料)
+  // カードから押したときは、その配信のカテゴリーとタグも残す(「♥ と似ている順」の材料)
   const r = await safeInvoke("set_mark", {
     userId: it.user_id, login: it.user_login, name: it.user_name, mark,
     gameId: it.game_id ?? null, gameName: it.game_name ?? null, tags: it.tags ?? null,
@@ -1077,7 +1077,7 @@ async function saveThenToast(msg, action) {
   if (await saveNow()) toast(msg, action);
 }
 
-// ---------------- カテゴリ・タグのフォロー ----------------
+// ---------------- カテゴリー・タグのフォロー ----------------
 
 function toggleFollowGame(game) {
   if (!game || !game.id) return;
@@ -1104,7 +1104,7 @@ function toggleFollowTag(tag) {
   }
 }
 
-// カテゴリーの除外の登録・解除。登録すると、そのカテゴリの配信は一覧に出なくなる。
+// カテゴリーの除外の登録・解除。登録すると、そのカテゴリーの配信は一覧に出なくなる。
 // 保存時の normalize でも行われるが、画面の表示をすぐ合わせるため、フォローからも外す。
 function toggleExcludeGame(game) {
   if (!game || !game.id) return;
@@ -1121,9 +1121,9 @@ function toggleExcludeGame(game) {
 }
 
 
-// ---------------- カテゴリ名の入力補助 ----------------
+// ---------------- カテゴリー名の入力補助 ----------------
 
-// 入力に合わせて Search Categories の候補を listEl に出し、選ぶと onPick(カテゴリ) を呼ぶ。
+// 入力に合わせて Search Categories の候補を listEl に出し、選ぶと onPick(カテゴリー) を呼ぶ。
 function attachAutocomplete(input, listEl, onPick) {
   let timer = null;
   const hide = () => listEl.classList.add("hidden");
@@ -1172,22 +1172,22 @@ function catRow(c) {
   return el("div", { class: "cat" + (excluded ? " excluded" : "") }, img, el("span", { text: c.name }),
     el("button", {
       class: followed ? "onb" : "", text: followed ? "★ フォロー中" : "☆ フォロー",
-      title: "好きなカテゴリに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリで検索」をオンにすると、入れたカテゴリの配信だけに絞ります)",
+      title: "好きなカテゴリーに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリーで検索」をオンにすると、入れたカテゴリーの配信だけに絞ります)",
       onclick: () => toggleFollowGame({ id: c.id, name: c.name }),
     }),
     el("button", {
-      class: excluded ? "ngb" : "", text: excluded ? "除外中(解除)" : "✕ 除外",
+      class: excluded ? "ngb" : "", text: excluded ? "除外をやめる" : "カテゴリーを除外",
       title: "除外すると、そのカテゴリーの配信を一覧に出しません",
       onclick: () => toggleExcludeGame({ id: c.id, name: c.name }),
     }),
-    el("button", { text: "このカテゴリで探す", onclick: () => setBrowse({ game: { id: c.id, name: c.name } }) }));
+    el("button", { text: "このカテゴリーで探す", onclick: () => setBrowse({ game: { id: c.id, name: c.name } }) }));
 }
 
 function renderFollowed() {
   const g = settings.followed_games;
   $("followedCats").replaceChildren(...(g.length
     ? g.map((x) => catRow(x))
-    : [el("span", { class: "muted", text: "フォロー中のカテゴリはまだありません" })]));
+    : [el("span", { class: "muted", text: "フォロー中のカテゴリーはまだありません" })]));
   const t = settings.followed_tags;
   $("followedTags").replaceChildren(...(t.length
     ? t.map((tag) => el("div", { class: "cat" },
@@ -1216,7 +1216,7 @@ function renderExcludedCats() {
         el("span", { text: g.name }),
         newMark(g.added_at),
         addedLabel(g.added_at),
-        el("button", { text: "解除", onclick: () => toggleExcludeGame(g) })))
+        el("button", { text: "除外をやめる", onclick: () => toggleExcludeGame(g) })))
     : [el("span", { class: "muted", text: "除外したカテゴリーはまだありません" })]));
 }
 
@@ -1274,7 +1274,7 @@ attachAutocomplete($("catFindQuery"), $("catFindSuggest"), (c) => {
   renderCatFind();
 });
 
-// ---------------- カテゴリ・タグから探す ----------------
+// ---------------- カテゴリー・タグから探す ----------------
 
 async function setBrowse(b) {
   // 除外したカテゴリーをあえて探すときは、先に除外を外す(除外したままだと1件も出ない)。
@@ -1306,14 +1306,14 @@ function renderBrowseBar() {
     bar.replaceChildren();
     return;
   }
-  const label = browse.game ? `カテゴリ「${browse.game.name}」` : `タグ「${browse.tag}」`;
+  const label = browse.game ? `カテゴリー「${browse.game.name}」` : `タグ「${browse.tag}」`;
   bar.replaceChildren(
     el("span", { text: `${label} の配信を探しています(通常のフィルターと併用しています)` }),
     el("button", { text: "解除", onclick: () => setBrowse(null) }));
   bar.classList.remove("hidden");
 }
 
-// ---------------- メイン画面のカテゴリ検索・タグ ----------------
+// ---------------- メイン画面のカテゴリー検索・タグ ----------------
 
 let lastMainCatFind = null;
 
@@ -1326,15 +1326,15 @@ function mainCatRow(c) {
   return el("div", { class: "cat" + (excluded ? " excluded" : "") }, img, el("span", { text: c.name }),
     el("button", {
       class: followed ? "onb" : "", text: followed ? "★ フォロー中" : "☆ フォロー",
-      title: "好きなカテゴリに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリで検索」をオンにすると、入れたカテゴリの配信だけに絞ります)",
+      title: "好きなカテゴリーに入れます(探すときの近道・優先表示・開始の通知に使います。「好きなカテゴリーで検索」をオンにすると、入れたカテゴリーの配信だけに絞ります)",
       onclick: () => toggleFollowGame({ id: c.id, name: c.name }),
     }),
     el("button", {
-      class: excluded ? "ngb" : "", text: excluded ? "除外中(解除)" : "✕ 除外",
+      class: excluded ? "ngb" : "", text: excluded ? "除外をやめる" : "カテゴリーを除外",
       title: "除外すると、そのカテゴリーの配信を一覧に出しません",
       onclick: () => toggleExcludeGame({ id: c.id, name: c.name }),
     }),
-    el("button", { text: "このカテゴリで探す", onclick: () => setBrowse({ game: { id: c.id, name: c.name } }) }));
+    el("button", { text: "このカテゴリーで探す", onclick: () => setBrowse({ game: { id: c.id, name: c.name } }) }));
 }
 
 function renderMainCatResults() {
@@ -1460,7 +1460,7 @@ function renderSettings() {
   $("liveInterval").value = s.live_interval_min;
   $("favGames").replaceChildren(...(s.followed_games.length
     ? s.followed_games.map((g) => chip(g.name, () => { s.followed_games = s.followed_games.filter((x) => x.id !== g.id); saveNow(); }))
-    : [el("span", { class: "muted", text: "まだありません(カテゴリの「☆ フォロー」で入ります)" })]));
+    : [el("span", { class: "muted", text: "まだありません(カテゴリーの「☆ フォロー」で入ります)" })]));
   renderExGames();
   $("incTags").replaceChildren(...s.include_tags.map((t) => chip(t, () => { s.include_tags = s.include_tags.filter((x) => x !== t); saveNow(); })));
   $("exTags").replaceChildren(...s.exclude_tags.map((t) => chip(t, () => { s.exclude_tags = s.exclude_tags.filter((x) => x !== t); saveNow(); })));
@@ -1469,7 +1469,7 @@ function renderSettings() {
   renderSummary();
 }
 
-// 除外したカテゴリー: 新しく入れた順に、日時と NEW を付けて並べる。「戻す」で除外を外す。
+// 除外したカテゴリー: 新しく入れた順に、日時と NEW を付けて並べる。「除外をやめる」で一覧に戻す。
 function renderExGames() {
   const s = settings;
   const ex = [...s.excluded_games].sort(byAddedDesc);
@@ -1479,7 +1479,7 @@ function renderExGames() {
         el("span", { text: g.name }),
         newMark(g.added_at),
         addedLabel(g.added_at),
-        el("button", { text: "戻す", title: "除外をやめて、このカテゴリーの配信を一覧に出します", onclick: () => {
+        el("button", { text: "除外をやめる", title: "除外をやめて、このカテゴリーの配信を一覧に出します", onclick: () => {
           s.excluded_games = s.excluded_games.filter((x) => x.id !== g.id);
           saveThenToast(`カテゴリー「${g.name}」の除外を外しました`);
         } })))
@@ -1559,7 +1559,22 @@ $("presetSave").addEventListener("click", () => {
   $("presetName").value = ""; saveThenToast(`「${name}」を保存しました`);
 });
 $("presetSelect").addEventListener("change", () => { const p = settings.presets?.[Number($("presetSelect").value)]; if (!p) return; Object.assign(settings, { min_viewers:p.min_viewers, max_viewers:p.max_viewers, languages:p.languages, fav_only:p.fav_only, include_tags:p.include_tags, exclude_tags:p.exclude_tags }); $("sort").value = p.sort || "recommended"; renderSettings(); saveNow(); });
-$("presetDelete").addEventListener("click", () => { const i = Number($("presetSelect").value); if (!settings.presets || !settings.presets[i]) return; settings.presets.splice(i, 1); saveNow(); });
+// プリセットの削除は確かめずに行うので、少しのあいだ「元に戻す」で戻せるようにする
+$("presetDelete").addEventListener("click", async () => {
+  const sel = $("presetSelect").value;
+  const i = Number(sel);
+  if (sel === "" || !settings.presets || !settings.presets[i]) { toast("削除するプリセットを選んでください"); return; }
+  const [removed] = settings.presets.splice(i, 1);
+  renderPresets();
+  await saveThenToast(`プリセット「${removed.name}」を削除しました`, { label: "元に戻す", onClick: async () => {
+    settings.presets = settings.presets || [];
+    // 同じ名前で保存し直していたら、戻さない(新しい方を消さないように)
+    if (settings.presets.some(p => p.name === removed.name)) { toast(`「${removed.name}」は保存し直されているので、戻しませんでした`); return; }
+    settings.presets.splice(Math.min(i, settings.presets.length), 0, removed);
+    renderPresets();
+    await saveThenToast(`プリセット「${removed.name}」を戻しました`);
+  } });
+});
 for (const id of ["hideNoCat", "hideFollowed", "notifyFav", "notifyNew", "notifyCat", "notifySound", "liveQuiet", "liveSlow"]) $(id).addEventListener("change", () => { readForm(); saveNow(); });
 
 // 日数の欄に入力したら、「日数を指定」を選んだことにする
@@ -1670,7 +1685,7 @@ async function renderPeople() {
       if (r !== FAILED) renderPeople();
     } }));
   $("likedList").replaceChildren(...(liked.length ? liked.map((c) => row(c, "♥ を外す", 0)) : [el("span", { class: "muted", text: "まだいません" })]));
-  $("dislikedList").replaceChildren(...(ng.length ? ng.map((c) => row(c, "戻す", 0)) : [el("span", { class: "muted", text: "まだいません" })]));
+  $("dislikedList").replaceChildren(...(ng.length ? ng.map((c) => row(c, "表示に戻す", 0)) : [el("span", { class: "muted", text: "まだいません" })]));
   $("likedCount").textContent = `(${liked.length} 人)`;
   $("dislikedCount").textContent = `(${ng.length} 人)`;
 }
@@ -1724,7 +1739,7 @@ async function openHistory(userId) {
   bars($("hHours"), h.hours, h.hours.map((_, i) => (i % 3 === 0 ? String(i) : "")));
   bars($("hDays"), h.weekdays, ["月", "火", "水", "木", "金", "土", "日"]);
   const t = $("hTable");
-  t.replaceChildren(el("tr", {}, ...["開始", "長さ(見えていた間)", "最大視聴者", "ジャンル", "タイトル"].map((x) => el("th", { text: x }))));
+  t.replaceChildren(el("tr", {}, ...["開始", "長さ(見えていた間)", "最大視聴者", "カテゴリー", "タイトル"].map((x) => el("th", { text: x }))));
   if (!h.sessions.length) t.append(el("tr", {}, el("td", { colspan: "5", class: "muted", text: "1回ずつの記録はまだありません" })));
   for (const s of h.sessions) {
     const mins = Math.max(0, Math.round((s.last_seen * 1000 - new Date(s.started_at).getTime()) / 60000));

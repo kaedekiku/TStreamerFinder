@@ -35,13 +35,13 @@
   <div id="conditionBody">
   <div class="find-row">
     <span class="find-label">探し方</span>
-    <label title="オンのときだけ、好きなカテゴリ(フォロー中のカテゴリ)の配信に絞ります"><input type="checkbox" id="favOnly"> 好きなカテゴリで検索</label>
-    <span id="favOnlyWarn" class="error hidden">好きなカテゴリ(フォロー中のカテゴリ)がまだありません。いまは全体から探しています。カテゴリ検索で「☆ フォロー」を押すと入ります。</span>
+    <label title="オンのときだけ、好きなカテゴリー(フォロー中のカテゴリー)の配信に絞ります"><input type="checkbox" id="favOnly"> 好きなカテゴリーで検索</label>
+    <span id="favOnlyWarn" class="error hidden">好きなカテゴリー(フォロー中のカテゴリー)がまだありません。いまは全体から探しています。カテゴリー検索で「☆ フォロー」を押すと入ります。</span>
   </div>
   <div class="find-row">
-    <span class="find-label">カテゴリ検索</span>
+    <span class="find-label">カテゴリー検索</span>
     <div class="ac-wrap">
-      <input id="mainCatQuery" placeholder="カテゴリ名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off">
+      <input id="mainCatQuery" placeholder="カテゴリー名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off">
       <div id="mainCatSuggest" class="ac-list hidden"></div>
     </div>
     <button id="mainCatSearch">検索</button>
@@ -78,12 +78,12 @@
   <div class="find-row">
     <span class="find-label" title="配信のアーカイブ・ハイライト・アップロード動画を探します">ビデオ検索</span>
     <select id="vodMode" title="探し方">
-      <option value="category">カテゴリ名で</option>
-      <option value="favorite">好きなカテゴリで</option>
+      <option value="category">カテゴリー名で</option>
+      <option value="favorite">好きなカテゴリーで</option>
       <option value="channel">チャンネル名で</option>
     </select>
-    <input id="vodQuery" placeholder="カテゴリ名またはチャンネル名を入力して Enter">
-    <select id="vodFav" class="hidden" title="好きなカテゴリ(フォロー中のカテゴリ)から選びます"></select>
+    <input id="vodQuery" placeholder="カテゴリー名またはチャンネル名を入力して Enter">
+    <select id="vodFav" class="hidden" title="好きなカテゴリー(フォロー中のカテゴリー)から選びます"></select>
     <select id="vodLang" title="言語">
       <option value="ja">日本語</option>
       <option value="">言語すべて</option>
@@ -123,7 +123,7 @@
   <div id="vodEmpty" class="empty hidden"></div>
   <div class="more-wrap"><button id="vodMore" class="hidden">もっと見る</button></div>
 </div>
-<div id="vodHint" class="empty">カテゴリかチャンネルを指定して「探す」を押すと、ここにビデオが出ます。</div>
+<div id="vodHint" class="empty">カテゴリーかチャンネルを指定して「探す」を押すと、ここにビデオが出ます。</div>
 </section>
 
 <section id="tabChannel" class="tabpane hidden">
@@ -216,12 +216,12 @@
 
     <section>
       <h3>カテゴリー</h3>
-      <p class="muted">カテゴリの検索とフォローは、メイン画面の「カテゴリ検索」と「カテゴリー」画面からできます。カテゴリーの除外も同じところでできます。</p>
-      <h4>好きなカテゴリ(フォロー中) <span class="muted">(メイン画面の「好きなカテゴリで検索」をオンにすると、ここに絞る。× で外す)</span></h4>
+      <p class="muted">カテゴリーの検索とフォローは、メイン画面の「カテゴリー検索」と「カテゴリー」画面からできます。カテゴリーの除外も同じところでできます。</p>
+      <h4>好きなカテゴリー(フォロー中) <span class="muted">(メイン画面の「好きなカテゴリーで検索」をオンにすると、ここに絞る。× で外す)</span></h4>
       <div id="favGames" class="chips"></div>
       <h4>除外したカテゴリー <span class="muted">(常に出さない。新しく入れた順)</span> <span class="muted" id="exGamesCount"></span></h4>
       <div id="exGames" class="people"></div>
-      <label><input type="checkbox" id="hideNoCat"> カテゴリが未設定の配信を出さない</label>
+      <label><input type="checkbox" id="hideNoCat"> カテゴリーが未設定の配信を出さない</label>
     </section>
 
     <section>
@@ -240,7 +240,7 @@
       <div class="row"><span>取得の間隔 <span class="muted">(上のバーの「自動更新」がオンのとき)</span></span><input id="interval" type="number" min="3" max="180" class="num"> 分</div>
       <label><input type="checkbox" id="notifyFav"> ♥ の配信者が配信を始めたら通知</label>
       <label><input type="checkbox" id="notifyNew"> 条件に合う配信者が新しく見つかったら通知(1回の取得で1件にまとめます)</label>
-      <label><input type="checkbox" id="notifyCat"> フォロー中のカテゴリ・タグで、視聴者数の範囲に合う配信が始まったら通知(1回の取得で1件にまとめます)</label>
+      <label><input type="checkbox" id="notifyCat"> フォロー中のカテゴリー・タグで、視聴者数の範囲に合う配信が始まったら通知(1回の取得で1件にまとめます)</label>
       <label><input type="checkbox" id="notifySound"> 通知に音声を付ける(自分で入れた音源を鳴らします)</label>
       <div class="row"><span>静かにする時間</span><input id="quietStart" type="number" min="0" max="23" class="num"> 時 〜 <input id="quietEnd" type="number" min="0" max="23" class="num"> 時 <select id="quietMode"><option value="sound">音声なし</option><option value="all">通知なし</option></select></div>
       <div class="row"><button id="testNotify">通知のテスト</button><span class="muted">押して通知が出なければ、Windows の通知の設定を確かめてください。</span></div>
@@ -275,7 +275,7 @@
         <span class="row"><input id="browserPath" placeholder="例: C:\Program Files\Google\Chrome\Application\chrome.exe" autocomplete="off" spellcheck="false"></span>
       </label>
       <p class="muted">パスを入れると、配信・ビデオ・クリップを開く前に「既定のブラウザ」と「指定したブラウザ」を選べます。空欄なら選択画面は出ず、今までどおり既定のブラウザで開きます。</p>
-      <p class="muted">ブラウザのショートカットを右クリックして「ファイルの場所を開く」を選ぶと、実行ファイルの場所が分かります。アドレスバーに表示される場所をコピーして、最後に実行ファイル名（chrome.exe など）を付けてください。</p>
+      <p class="muted">ブラウザのショートカットを右クリックして「ファイルの場所を開く」を選ぶと、実行ファイルの場所が分かります。アドレスバーに表示される場所をコピーして、最後に実行ファイル名(chrome.exe など)を付けてください。</p>
     </section>
 
     <section>
@@ -368,9 +368,9 @@
       <h2>カテゴリー</h2>
       <button id="catsClose">閉じる</button>
     </div>
-    <div class="row"><input id="catFindQuery" placeholder="カテゴリ名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off"><button id="catFindBtn">検索</button><div id="catFindSuggest" class="ac-list hidden"></div></div>
+    <div class="row"><input id="catFindQuery" placeholder="カテゴリー名を入力(候補が出ます。例: Minecraft、雑談)" autocomplete="off"><button id="catFindBtn">検索</button><div id="catFindSuggest" class="ac-list hidden"></div></div>
     <div id="catFindResults" class="cat-results"></div>
-    <h4>好きなカテゴリ(フォロー中) <span class="muted">(「探す」で、そのカテゴリ・タグの配信だけを一覧に出します。除外したカテゴリーは一覧に出しません。メイン画面の「好きなカテゴリで検索」で絞るのは、カテゴリだけです。タグは含みません)</span></h4>
+    <h4>好きなカテゴリー(フォロー中) <span class="muted">(「探す」で、そのカテゴリー・タグの配信だけを一覧に出します。除外したカテゴリーは一覧に出しません。メイン画面の「好きなカテゴリーで検索」で絞るのは、カテゴリーだけです。タグは含みません)</span></h4>
     <div id="followedCats" class="cat-results"></div>
     <div id="followedTags" class="cat-results"></div>
     <h4>人気のカテゴリー <span class="muted">(視聴者数の多い順)</span></h4>

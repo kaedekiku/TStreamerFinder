@@ -176,7 +176,7 @@ impl Scorer {
     pub fn reason_recommended(&self, st: &HelixStream, seen_before: bool) -> Option<String> {
         let mut parts = vec![];
         if self.fav_games.contains(&st.game_id) && !st.game_name.is_empty() {
-            parts.push(format!("好きなカテゴリ「{}」", st.game_name));
+            parts.push(format!("好きなカテゴリー「{}」", st.game_name));
         }
         let hits = self.fav_tag_hits(st);
         if !hits.is_empty() {
@@ -233,7 +233,7 @@ impl Scorer {
     pub fn reason(&self, st: &HelixStream) -> Option<String> {
         let mut parts = vec![];
         if self.pos.game(st) > 0.0 && !st.game_name.is_empty() {
-            parts.push(format!("ジャンル「{}」", st.game_name));
+            parts.push(format!("カテゴリー「{}」", st.game_name));
         }
         let (_, hit) = self.pos.tags(st);
         if !hit.is_empty() {
@@ -313,7 +313,7 @@ mod tests {
             .reason_recommended(&stream("5", &["日本語"]), true)
             .expect("reason");
         assert!(
-            r.contains("好きなカテゴリ") && r.contains("日本語") && r.contains("以前見かけた"),
+            r.contains("好きなカテゴリー") && r.contains("日本語") && r.contains("以前見かけた"),
             "{r}"
         );
     }

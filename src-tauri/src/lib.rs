@@ -1326,7 +1326,7 @@ async fn search_videos_favorite_all(
     let games = state.settings().followed_games;
     if games.is_empty() {
         return Err(
-            "好きなカテゴリがまだありません。カテゴリ検索で「☆ フォロー」を押すと入ります".into(),
+            "好きなカテゴリーがまだありません。カテゴリー検索で「☆ フォロー」を押すと入ります".into(),
         );
     }
     // 続き位置(カテゴリ ID → cursor)。after が無いときは全部最初から。
