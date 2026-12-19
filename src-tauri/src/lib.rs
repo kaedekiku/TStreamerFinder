@@ -435,6 +435,30 @@ fn clean_memo(memo: &str) -> String {
     one_line.trim().chars().take(MEMO_MAX_CHARS).collect()
 }
 
+/// Twitch のログイン名として正しいか(英数字と _ だけ、40 文字まで)
+fn valid_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 40
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Twitch のユーザー ID として正しいか(数字だけ、20 桁まで)
+fn valid_user_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 表示名の長さの上限(文字数)
+const NAME_MAX_CHARS: usize = 100;
+
+/// 表示名を整える。制御文字は空白にし、前後の空白を取り、長すぎる分は切る。
+fn clean_name(name: &str) -> String {
+    let one_line: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    one_line.trim().chars().take(NAME_MAX_CHARS).collect()
+}
+
 #[tauri::command(async)]
 fn set_memo(
     app: AppHandle,
@@ -444,6 +468,16 @@ fn set_memo(
     name: String,
     memo: String,
 ) -> Result<String, String> {
+    if !valid_user_id(&user_id) {
+        return Err("チャンネルの ID が正しくないため、メモを保存しませんでした".into());
+    }
+    if !valid_login(&login) {
+        return Err("チャンネル名が正しくないため、メモを保存しませんでした".into());
+    }
+    let name = match clean_name(&name) {
+        n if n.is_empty() => login.clone(),
+        n => n,
+    };
     let memo = clean_memo(&memo);
     state.db.set_memo(&user_id, &login, &name, &memo, now())?;
     let _ = app.emit("streams-updated", ());
@@ -546,6 +580,8 @@ async fn raid_candidates(app: AppHandle, state: St<'_>) -> Result<RaidList, Stri
         .into_values()
         .filter(|st| st.language == "ja")
         .filter(|st| st.user_id != self_id)
+        // 「/raid をコピー」でクリップボードに入れるので、ログイン名として正しいものだけにする
+        .filter(|st| valid_login(&st.user_login))
         .filter(|st| marks.get(&st.user_id).copied().unwrap_or(0) >= 0)
         .map(|st| {
             let liked = marks.get(&st.user_id).copied().unwrap_or(0) > 0;
@@ -1710,10 +1746,7 @@ fn open_channel(
     login: String,
     browser_choice: Option<String>,
 ) -> Result<(), String> {
-    if login.is_empty()
-        || login.len() > 40
-        || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if !valid_login(&login) {
         return Err("チャンネル名が正しくありません".into());
     }
     open_url_with_browser_choice(
@@ -2065,6 +2098,31 @@ mod tests {
         assert_eq!(clean_memo("   "), "");
         let long = "あ".repeat(MEMO_MAX_CHARS + 20);
         assert_eq!(clean_memo(&long).chars().count(), MEMO_MAX_CHARS);
+    }
+
+    #[test]
+    fn login_and_user_id_are_checked_before_use() {
+        assert!(valid_login("some_streamer_01"));
+        assert!(valid_login(&"a".repeat(40)));
+        assert!(!valid_login(""));
+        assert!(!valid_login(&"a".repeat(41)));
+        assert!(!valid_login("a b"));
+        assert!(!valid_login("abc\n/ban x"));
+        assert!(!valid_login("../x"));
+        assert!(!valid_login("あいう"));
+        assert!(valid_user_id("123456789"));
+        assert!(!valid_user_id(""));
+        assert!(!valid_user_id("12a"));
+        assert!(!valid_user_id("-1"));
+        assert!(!valid_user_id(&"1".repeat(21)));
+    }
+
+    #[test]
+    fn name_has_no_control_chars_and_is_cut() {
+        assert_eq!(clean_name(" 配信\n者\t名 "), "配信 者 名");
+        assert_eq!(clean_name("\u{7}\u{1b}"), "");
+        let long = "名".repeat(NAME_MAX_CHARS + 5);
+        assert_eq!(clean_name(&long).chars().count(), NAME_MAX_CHARS);
     }
 
     fn game(id: &str, at: i64) -> Game {

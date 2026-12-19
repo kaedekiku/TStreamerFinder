@@ -944,7 +944,7 @@ async function copyRaid(c) {
     ok = true;
   } catch (_) {
     // 画面が前に出ていないときなどは、選んでコピーする古いやり方で試す
-    const ta = el("textarea", { readonly: "", style: "position:fixed;left:-9999px;top:0" });
+    const ta = el("textarea", { readonly: "", class: "offscreen" });
     ta.value = cmd;
     document.body.append(ta);
     ta.select();

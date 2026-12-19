@@ -64,6 +64,8 @@ button:focus-visible, summary:focus-visible, [role="button"]:focus-visible, a:fo
 a { color: var(--accent-text); }
 code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
 .hidden { display: none !important; }
+/* 画面の外に置く(コピー用の一時的な入力欄など) */
+.offscreen { position: fixed; left: -9999px; top: 0; }
 .muted { color: var(--muted); font-weight: normal; font-size: 12px; }
 .error { color: var(--error); }
 
