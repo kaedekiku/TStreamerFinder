@@ -938,12 +938,20 @@ async function openRaid() {
 }
 async function copyRaid(c) {
   const cmd = `/raid ${c.user_login}`;
+  let ok = false;
   try {
     await navigator.clipboard.writeText(cmd);
-    toast(`「${cmd}」をコピーしました。Twitch のチャットに貼り付けて送るとレイドできます`);
-  } catch (e) {
-    toast(`コピーできませんでした: ${e}`);
+    ok = true;
+  } catch (_) {
+    // 画面が前に出ていないときなどは、選んでコピーする古いやり方で試す
+    const ta = el("textarea", { readonly: "", style: "position:fixed;left:-9999px;top:0" });
+    ta.value = cmd;
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    ta.remove();
   }
+  toast(ok ? `「${cmd}」をコピーしました。Twitch のチャットに貼り付けて送るとレイドできます` : `コピーできませんでした。Twitch のチャットに「${cmd}」と入力してください`);
 }
 $("openRaid").addEventListener("click", openRaid);
 $("raidReload").addEventListener("click", openRaid);
