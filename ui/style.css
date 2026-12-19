@@ -182,6 +182,10 @@ section label { display: block; margin: 4px 0; }
 #browseBar span { flex: 1; }
 #cats h4 { font-size: 13px; margin: 14px 0 6px; }
 .people { display: flex; flex-direction: column; gap: 4px; }
+.memo-input { width: 100%; box-sizing: border-box; margin: 6px 0 12px; }
+.memo-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.meta.memo { color: var(--text); }
+.person .memo { color: var(--muted); font-size: 12px; }
 .person { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--panel2); border-radius: 6px; }
 .person span { flex: 1; }
 .person button { font-size: 12px; padding: 2px 8px; }

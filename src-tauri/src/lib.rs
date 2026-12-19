@@ -39,6 +39,8 @@ struct StreamItem {
     seen_sessions: i64,
     opened_count: i64,
     usual_slot: Option<String>,
+    /// 利用者が残した一言のメモ(無ければ空)
+    memo: String,
     /// 「似ている順」のときだけ: ♥ の配信者と何が似ているか
     similar: Option<String>,
 }
@@ -77,7 +79,21 @@ fn shuffle_key(seed: u64, user_id: &str) -> u64 {
 #[derive(Serialize)]
 struct LikedLive {
     user_id: String,
+    user_login: String,
     user_name: String,
+    viewer_count: u32,
+    game_name: String,
+    started_at: String,
+}
+
+/// ♥ の配信者が次に配信しそうな時(記録が少ない人・決まった時間が無い人は含まない)
+#[derive(Serialize)]
+struct LikedNext {
+    user_id: String,
+    login: String,
+    name: String,
+    #[serde(flatten)]
+    slot: db::NextSlot,
 }
 
 /// 「除外するジャンル」に新しく入ったものに、登録の日時を付ける。
@@ -239,7 +255,11 @@ fn get_streams(
         .filter(|st| liked(&st.user_id))
         .map(|st| LikedLive {
             user_id: st.user_id.clone(),
+            user_login: st.user_login.clone(),
             user_name: st.user_name.clone(),
+            viewer_count: st.viewer_count,
+            game_name: st.game_name.clone(),
+            started_at: st.started_at.clone(),
         })
         .collect();
     // 「♥ 配信中」の帯を押したときは、♥ の配信者だけにする(ページに分ける前に絞る)
@@ -320,6 +340,7 @@ fn get_streams(
     drop(inner);
     let stats = state.db.channel_stats(&ids);
     let slots = state.db.usual_slots(&ids);
+    let memos = state.db.memos();
     let items = page
         .into_iter()
         .map(|st| {
@@ -353,6 +374,7 @@ fn get_streams(
                 seen_sessions: sessions,
                 opened_count: opened,
                 usual_slot: slots.get(&st.user_id).cloned(),
+                memo: memos.get(&st.user_id).cloned().unwrap_or_default(),
                 similar: scorer.as_ref().and_then(|sc| {
                     if sort == "foryou" {
                         sc.reason_recommended(&st, f > 0 && f < day_ago)
@@ -397,6 +419,58 @@ fn set_mark(
     )?;
     let _ = app.emit("streams-updated", ());
     Ok(())
+}
+
+/// メモの長さの上限(文字数)。一言のメモなので短くする
+const MEMO_MAX_CHARS: usize = 100;
+
+/// メモを整える。前後の空白を取り、改行は空白にし、長すぎる分は切る。
+fn clean_memo(memo: &str) -> String {
+    let one_line: String = memo
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    one_line.trim().chars().take(MEMO_MAX_CHARS).collect()
+}
+
+#[tauri::command(async)]
+fn set_memo(
+    app: AppHandle,
+    state: St,
+    user_id: String,
+    login: String,
+    name: String,
+    memo: String,
+) -> Result<String, String> {
+    let memo = clean_memo(&memo);
+    state.db.set_memo(&user_id, &login, &name, &memo, now())?;
+    let _ = app.emit("streams-updated", ());
+    Ok(memo)
+}
+
+/// ♥ の配信者ごとに、次に配信しそうな曜日・時刻(近い順)。
+/// 前は画面が ♥ の人数分だけ履歴を読んでいたので、1 回でまとめて返す。
+#[tauri::command(async)]
+fn liked_next(state: St) -> Vec<LikedNext> {
+    let starts = state.db.liked_starts();
+    let now_local = chrono::Local::now();
+    let mut out: Vec<LikedNext> = state
+        .db
+        .list_marked(1)
+        .into_iter()
+        .filter_map(|c| {
+            let slot = db::next_slot(starts.get(&c.user_id)?, now_local)?;
+            Some(LikedNext {
+                user_id: c.user_id,
+                login: c.login,
+                name: c.name,
+                slot,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.slot.at.cmp(&b.slot.at).then(a.name.cmp(&b.name)));
+    out
 }
 
 #[tauri::command(async)]
@@ -1795,6 +1869,8 @@ pub fn run() {
             scan_now,
             get_streams,
             set_mark,
+            set_memo,
+            liked_next,
             list_marked,
             exclude_game,
             search_categories,
@@ -1828,6 +1904,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memo_is_one_trimmed_line_within_the_limit() {
+        assert_eq!(
+            clean_memo("  歌がうまい\n夜に強い  "),
+            "歌がうまい 夜に強い"
+        );
+        assert_eq!(clean_memo("   "), "");
+        let long = "あ".repeat(MEMO_MAX_CHARS + 20);
+        assert_eq!(clean_memo(&long).chars().count(), MEMO_MAX_CHARS);
+    }
 
     fn game(id: &str, at: i64) -> Game {
         Game {

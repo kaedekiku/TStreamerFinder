@@ -810,6 +810,7 @@ function card(it) {
     tags.append(el("span", { class: "tag" + (isFollowedTag(t) ? " followed" : ""), text: t, onclick: (ev) => tagMenu(ev, t) }));
   }
   const metaBits = [];
+  if (it.memo) metaBits.push(`メモ: ${it.memo}`);
   if (it.usual_slot) metaBits.push(`よく配信: ${it.usual_slot}`);
   if (it.seen_sessions > 1) metaBits.push(`これまで ${it.seen_sessions} 回見かけた`);
   if (it.opened_count > 0) metaBits.push(`${it.opened_count} 回開いた`);
@@ -824,6 +825,7 @@ function card(it) {
     ? el("button", { text: "カテゴリーを除外", title: `カテゴリー「${it.game_name}」の配信を今後一覧に出しません(設定から戻せます)`, onclick: () => excludeGame(it.game_id, it.game_name) })
     : null;
   const hB = el("button", { text: "履歴", onclick: () => openHistory(it.user_id) });
+  const memoB = el("button", { text: it.memo ? "メモを直す" : "メモ", onclick: () => editMemo({ user_id: it.user_id, login: it.user_login, name: it.user_name, memo: it.memo }) });
 
   return el("div", { class: "card" + (it.liked ? " liked" : "") },
     thumb,
@@ -844,9 +846,40 @@ function card(it) {
       // 中身が無い行も場所だけ取る。「♥ と似ている」の行は、その並べ方のときだけ取る。
       ($("sort").value === "similar" || $("sort").value === "foryou") ? el("div", { class: "meta similar", text: it.similar || "", title: it.similar || "" }) : null,
       el("div", { class: "meta", text: metaBits.join(" · "), title: metaBits.join(" · ") }),
-      el("div", { class: "actions" }, el("div", { class: "actions-row" }, likeB, ngB, moreMenu(exB, hB,
+      el("div", { class: "actions" }, el("div", { class: "actions-row" }, likeB, ngB, moreMenu(exB, hB, memoB,
         el("button", { text: "あとで見る", onclick: () => bookmark({kind:"channel", id:it.user_id, login:it.user_login, name:it.user_name, thumbnail:it.thumbnail}) })) ))));
 }
+
+// 配信者のメモを書く画面を開く。保存したら onSaved(新しいメモ) を呼ぶ
+let memoTarget = null;
+let memoReturnFocus = null;
+function editMemo(c, onSaved) {
+  memoTarget = { ...c, onSaved };
+  memoReturnFocus = document.activeElement;
+  $("memoTitle").textContent = `メモ: ${c.name}`;
+  $("memoInput").value = c.memo || "";
+  $("memoDialog").classList.remove("hidden");
+  $("memoInput").focus();
+  $("memoInput").select();
+}
+function closeMemo() {
+  $("memoDialog").classList.add("hidden");
+  memoTarget = null;
+  if (memoReturnFocus && memoReturnFocus.isConnected) memoReturnFocus.focus();
+  memoReturnFocus = null;
+}
+async function saveMemo() {
+  const c = memoTarget;
+  if (!c) return;
+  const r = await safeInvoke("set_memo", { userId: c.user_id, login: c.login, name: c.name, memo: $("memoInput").value }, "メモを保存できませんでした");
+  if (r === FAILED) return;
+  closeMemo();
+  toast(r ? "メモを保存しました" : "メモを消しました");
+  if (c.onSaved) c.onSaved(r);
+}
+$("memoSave").addEventListener("click", saveMemo);
+$("memoCancel").addEventListener("click", closeMemo);
+$("memoInput").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); saveMemo(); } });
 
 async function bookmark(item) {
   settings.bookmarks = settings.bookmarks || [];
@@ -1522,10 +1555,12 @@ async function renderPeople() {
     try { const h = await invoke("channel_history", {userId:c.user_id}); const peak = (h.hours||[]).reduce((best,n,i,a)=>n>a[best]?i:best,0); c.usual = (h.hours||[]).reduce((a,b)=>a+b,0)>=5 ? `次はいつ頃: ${peak}時台` : "次はいつ頃: まだ傾向なし"; } catch (_) { c.usual = ""; }
   }
   const row = (c, label, mark) => el("div", { class: "person", "data-id": c.user_id },
-    el("span", { text: c.name + (c.login.toLowerCase() !== c.name.toLowerCase() ? ` (${c.login})` : "") + (c.usual ? ` · ${c.usual}` : "") + (c.last_seen ? ` · 最後に見た ${new Date(c.last_seen*1000).toLocaleDateString("ja-JP")}` : "") }),
+    el("span", {}, c.name + (c.login.toLowerCase() !== c.name.toLowerCase() ? ` (${c.login})` : "") + (c.usual ? ` · ${c.usual}` : "") + (c.last_seen ? ` · 最後に見た ${new Date(c.last_seen*1000).toLocaleDateString("ja-JP")}` : ""),
+      c.memo ? el("span", { class: "memo", text: ` · メモ: ${c.memo}` }) : null),
     newMark(c.marked_at),
     addedLabel(c.marked_at),
     el("button", { text: "履歴", onclick: () => openHistory(c.user_id) }),
+    el("button", { text: "メモ", onclick: () => editMemo(c, () => renderPeople()) }),
     el("button", { text: label, onclick: async () => {
       const r = await safeInvoke("set_mark", { userId: c.user_id, login: c.login, name: c.name, mark }, "変更できませんでした");
       if (r !== FAILED) renderPeople();

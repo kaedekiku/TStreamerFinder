@@ -29,6 +29,77 @@ pub struct ChannelRow {
     pub last_game: String,
     /// 印(♥ / ✕)を付けた時刻。この項目ができる前に付けた印は 0(日時不明)。
     pub marked_at: i64,
+    /// 利用者が残した一言のメモ(無ければ空)
+    pub memo: String,
+}
+
+/// ♥ の配信者が次に配信しそうな時(1 回ずつの配信の記録から、曜日と時刻の組で数える)。
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct NextSlot {
+    /// 次のその曜日・時刻の始まり(UNIX 秒)
+    pub at: i64,
+    /// 曜日(0=月)と時(0〜23)
+    pub weekday: usize,
+    pub hour: usize,
+    /// その曜日・時刻に始まった配信の数と、記録のある配信の数
+    pub hits: usize,
+    pub total: usize,
+}
+
+/// 次に配信しそうな曜日・時刻の決め方の下限。記録がこれより少ない人には出さない。
+pub const NEXT_SLOT_MIN_TOTAL: usize = 4;
+
+/// 配信を始めた (曜日, 時) の記録から、次に配信しそうな時を選ぶ。
+/// 同じ曜日・時刻に 2 回以上、かつ全体の 2 割以上が始まっている組だけを候補にし、
+/// 候補のうち、今からいちばん近いものを返す。記録が少ないか、決まった曜日・時刻が無い人は None。
+pub fn next_slot(starts: &[(usize, usize)], now: DateTime<Local>) -> Option<NextSlot> {
+    let total = starts.len();
+    if total < NEXT_SLOT_MIN_TOTAL {
+        return None;
+    }
+    let mut counts = [[0usize; 24]; 7];
+    for &(w, h) in starts {
+        if w < 7 && h < 24 {
+            counts[w][h] += 1;
+        }
+    }
+    let today = now.weekday().num_days_from_monday() as i64;
+    let mut best: Option<NextSlot> = None;
+    for (w, row) in counts.iter().enumerate() {
+        for (h, &n) in row.iter().enumerate() {
+            if n < 2 || n * 5 < total {
+                continue;
+            }
+            // 次のその曜日・その時の始まり。今その時間帯の中なら、今の時間帯を返す
+            let mut days = (w as i64 - today).rem_euclid(7);
+            if days == 0 && (h as u32) < now.hour() {
+                days = 7;
+            }
+            let Some(day) = now
+                .date_naive()
+                .checked_add_signed(chrono::Duration::days(days))
+            else {
+                continue;
+            };
+            let Some(naive) = day.and_hms_opt(h as u32, 0, 0) else {
+                continue;
+            };
+            let Some(at) = naive.and_local_timezone(Local).earliest() else {
+                continue;
+            };
+            let cand = NextSlot {
+                at: at.timestamp(),
+                weekday: w,
+                hour: h,
+                hits: n,
+                total,
+            };
+            if best.as_ref().map(|b| cand.at < b.at).unwrap_or(true) {
+                best = Some(cand);
+            }
+        }
+    }
+    best
 }
 
 /// タグで探すときの候補。last_tags は直近の配信に付いていたタグ。
@@ -298,6 +369,7 @@ impl Db {
             ("last_game_id", "TEXT NOT NULL DEFAULT ''"),
             ("last_tags", "TEXT NOT NULL DEFAULT ''"),
             ("marked_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("memo", "TEXT NOT NULL DEFAULT ''"),
         ] {
             if !has_column(&c, "channels", col) {
                 c.execute_batch(&format!("ALTER TABLE channels ADD COLUMN {col} {def};"))
@@ -722,7 +794,7 @@ impl Db {
     }
 
     const CH_COLS: &'static str =
-        "user_id,login,name,mark,first_seen,last_seen,opened_count,sessions_seen,last_game,marked_at";
+        "user_id,login,name,mark,first_seen,last_seen,opened_count,sessions_seen,last_game,marked_at,memo";
 
     pub fn list_marked(&self, mark: i32) -> Vec<ChannelRow> {
         let c = self
@@ -755,8 +827,8 @@ impl Db {
             [user_id],
             |r| {
                 let ch = row_to_channel(r)?;
-                let h: String = r.get(10)?;
-                let w: String = r.get(11)?;
+                let h: String = r.get(11)?;
+                let w: String = r.get(12)?;
                 Ok((ch, parse_hist(&h, 24), parse_hist(&w, 7)))
             },
         )
@@ -793,7 +865,71 @@ impl Db {
         out
     }
 
-    /// 古い履歴を消す。印を付けたか開いたことのあるチャンネルは残す。
+    /// 配信者ごとのメモを残す(空にすると消える)。まだ行の無い配信者なら行を作る。
+    pub fn set_memo(
+        &self,
+        user_id: &str,
+        login: &str,
+        name: &str,
+        memo: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let c = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.execute(
+            "INSERT INTO channels(user_id,login,name,first_seen,last_seen,memo)
+             VALUES(?1,?2,?3,?5,?5,?4)
+             ON CONFLICT(user_id) DO UPDATE SET memo=?4",
+            params![user_id, login, name, memo, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// メモのある配信者の (ID → メモ)。
+    pub fn memos(&self) -> HashMap<String, String> {
+        let c = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = HashMap::new();
+        if let Ok(mut st) = c.prepare("SELECT user_id, memo FROM channels WHERE memo<>''") {
+            if let Ok(rows) =
+                st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            {
+                out.extend(rows.flatten());
+            }
+        }
+        out
+    }
+
+    /// ♥ の配信者ごとの、配信を始めた (曜日, 時) の記録(この PC の時刻で)。
+    pub fn liked_starts(&self) -> HashMap<String, Vec<(usize, usize)>> {
+        let c = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        if let Ok(mut st) = c.prepare(
+            "SELECT s.user_id, s.started_at FROM sessions s
+               JOIN channels c ON c.user_id=s.user_id WHERE c.mark>0",
+        ) {
+            if let Ok(rows) =
+                st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            {
+                for (uid, started) in rows.flatten() {
+                    if let Some((h, w)) = local_hour_wd(&started) {
+                        out.entry(uid).or_default().push((w, h));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 古い履歴を消す。印を付けたか開いたことのあるチャンネル、メモのあるチャンネルは残す。
     /// 1回ずつの記録も、♥・✕ の印があるか開いたことのあるチャンネルの分は消さない
     /// (チャンネルの行と同じ扱いにする)。
     pub fn prune(&self, keep_secs: i64, now: i64) {
@@ -806,10 +942,10 @@ impl Db {
             "DELETE FROM session_games WHERE stream_id IN (
                 SELECT s.stream_id FROM sessions s
                 WHERE s.last_seen < {cutoff}
-                  AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.user_id = s.user_id AND (c.mark <> 0 OR c.opened_count > 0)));
+                  AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.user_id = s.user_id AND (c.mark <> 0 OR c.opened_count > 0 OR c.memo <> '')));
              DELETE FROM sessions WHERE last_seen < {cutoff}
-               AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.user_id = sessions.user_id AND (c.mark <> 0 OR c.opened_count > 0));
-             DELETE FROM channels WHERE last_seen < {cutoff} AND mark = 0 AND opened_count = 0;
+               AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.user_id = sessions.user_id AND (c.mark <> 0 OR c.opened_count > 0 OR c.memo <> ''));
+             DELETE FROM channels WHERE last_seen < {cutoff} AND mark = 0 AND opened_count = 0 AND memo = '';
              PRAGMA wal_checkpoint(TRUNCATE);"
         )) {
             crate::util::log(&format!("古い履歴を消せませんでした: {e}"));
@@ -854,6 +990,7 @@ fn row_to_channel(r: &rusqlite::Row) -> rusqlite::Result<ChannelRow> {
         sessions: r.get(7)?,
         last_game: r.get(8)?,
         marked_at: r.get(9)?,
+        memo: r.get(10)?,
     })
 }
 
@@ -885,6 +1022,74 @@ mod tests {
         let refs: Vec<&HelixStream> = streams.iter().collect();
         db.record_scan(&refs, at).expect("record");
         db
+    }
+
+    #[test]
+    fn memo_is_saved_kept_by_prune_and_cleared_when_empty() {
+        let db = db_with(&["1", "2"], 1000);
+        db.set_memo("1", "login_1", "name_1", "歌がうまい", 1000)
+            .expect("memo");
+        // まだ行の無い配信者にもメモを残せる
+        db.set_memo("9", "login_9", "name_9", "コラボ相手", 1000)
+            .expect("memo");
+        let m = db.memos();
+        assert_eq!(m.get("1").map(String::as_str), Some("歌がうまい"));
+        assert_eq!(m.get("9").map(String::as_str), Some("コラボ相手"));
+        assert!(!m.contains_key("2"));
+        // 古い履歴を消しても、メモのある配信者は残る
+        db.prune(10, 100_000);
+        let (ch, _, _) = db.channel("1").expect("kept");
+        assert_eq!(ch.memo, "歌がうまい");
+        assert!(db.channel("2").is_none());
+        db.set_memo("1", "login_1", "name_1", "", 2000)
+            .expect("clear");
+        assert!(!db.memos().contains_key("1"));
+    }
+
+    fn local(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
+        chrono::NaiveDate::from_ymd_opt(y, mo, d)
+            .unwrap()
+            .and_hms_opt(h, mi, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap()
+    }
+
+    #[test]
+    fn next_slot_needs_enough_records_and_a_repeated_slot() {
+        // 2026-12-19 は土曜(5)
+        let now = local(2026, 12, 19, 12, 0);
+        // 記録が少ない人には出さない
+        assert!(next_slot(&[(5, 21), (5, 21), (5, 21)], now).is_none());
+        // 毎回ばらばらの人にも出さない
+        assert!(next_slot(&[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)], now).is_none());
+    }
+
+    #[test]
+    fn next_slot_picks_the_nearest_usual_slot() {
+        let now = local(2026, 12, 19, 12, 0); // 土曜 12:00
+                                              // 土曜 21 時が 3 回、水曜 20 時が 3 回、その他 2 回
+        let starts = [
+            (5, 21),
+            (5, 21),
+            (5, 21),
+            (2, 20),
+            (2, 20),
+            (2, 20),
+            (0, 9),
+            (1, 9),
+        ];
+        let n = next_slot(&starts, now).expect("slot");
+        assert_eq!((n.weekday, n.hour, n.hits, n.total), (5, 21, 3, 8));
+        assert_eq!(n.at, local(2026, 12, 19, 21, 0).timestamp());
+        // 土曜 22 時なら、今日の 21 時は過ぎたので、次は水曜 20 時
+        let n = next_slot(&starts, local(2026, 12, 19, 22, 0)).expect("slot");
+        assert_eq!((n.weekday, n.hour), (2, 20));
+        assert_eq!(n.at, local(2026, 12, 23, 20, 0).timestamp());
+        // 土曜 21:30 は、その時間帯の中なので今日の 21 時
+        let n = next_slot(&starts, local(2026, 12, 19, 21, 30)).expect("slot");
+        assert_eq!(n.at, local(2026, 12, 19, 21, 0).timestamp());
     }
 
     #[test]
