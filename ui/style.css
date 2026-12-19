@@ -189,6 +189,14 @@ section label { display: block; margin: 4px 0; }
 #browseBar span { flex: 1; }
 #cats h4 { font-size: 13px; margin: 14px 0 6px; }
 .people { display: flex; flex-direction: column; gap: 4px; }
+#openRaid.live-on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.raid-list { display: flex; flex-direction: column; gap: 6px; }
+.raid-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: var(--panel2); border-radius: 6px; }
+.raid-row .raid-main { flex: 1; min-width: 0; }
+.raid-row .raid-name { font-weight: bold; }
+.raid-row .raid-sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.raid-row .raid-viewers { flex: none; font-variant-numeric: tabular-nums; }
+.raid-row button { flex: none; font-size: 12px; padding: 2px 8px; }
 .memo-input { width: 100%; box-sizing: border-box; margin: 6px 0 12px; }
 .memo-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .meta.memo { color: var(--text); }

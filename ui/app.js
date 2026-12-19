@@ -615,6 +615,12 @@ const canFetch = (s) => !!(s.logged_in || s.no_login);
 function renderStatus() {
   const s = status;
   const st = $("status");
+  // 自分が配信中のあいだは、レイド先のボタンを目立たせる
+  const rb = $("openRaid");
+  rb.classList.toggle("live-on", !!s.self_live);
+  rb.title = s.self_live
+    ? "配信中です。終えるときのレイド先の候補を出します"
+    : "配信を終えるときのレイド先の候補を出します(規模の近い日本語の配信を、レイドしやすい順に並べます)";
   const autoOn = !!settings && settings.auto_scan;
   st.classList.toggle("err", !!s.last_error);
   if (!s.has_client_id) st.textContent = "Client ID が未設定です";
@@ -899,6 +905,49 @@ function card(it) {
       el("div", { class: "actions" }, el("div", { class: "actions-row" }, likeB, ngB, moreMenu(exB, hB, memoB,
         el("button", { text: "あとで見る", onclick: () => bookmark({kind:"channel", id:it.user_id, login:it.user_login, name:it.user_name, thumbnail:it.thumbnail}) })) ))));
 }
+
+// ---------------- レイド先 ----------------
+
+async function openRaid() {
+  $("raid").classList.remove("hidden");
+  $("raidMeta").textContent = "読み込んでいます…";
+  $("raidList").replaceChildren();
+  const r = await safeInvoke("raid_candidates", {}, "レイド先の候補を読めませんでした");
+  if (r === FAILED) { $("raidMeta").textContent = ""; return; }
+  const bits = [];
+  if (!r.logged_in) bits.push("ログインしていないので、フォロー中の配信と自分の配信の状態は見ていません");
+  else if (r.self_live === true) bits.push(`配信中です${r.self_game ? `(${r.self_game})` : ""}`);
+  else if (r.self_live === false) bits.push("いまは配信していません");
+  else bits.push("自分の配信中かを確かめられませんでした");
+  if (r.followed_error) bits.push(`フォロー中の配信を読めませんでした: ${r.followed_error}`);
+  bits.push(`基準にした視聴者数: ${r.min_viewers}〜${r.max_viewers} 人`);
+  bits.push(`候補 ${r.items.length} 件`);
+  $("raidMeta").textContent = bits.join(" · ");
+  if (!r.items.length) {
+    $("raidList").replaceChildren(el("span", { class: "muted", text: "いま候補になる日本語の配信がありません。「⟳ 更新」で一覧を取り直してから、もう一度開いてみてください。" }));
+    return;
+  }
+  $("raidList").replaceChildren(...r.items.map((c) => el("div", { class: "raid-row" },
+    el("span", { class: "raid-viewers", text: `${c.viewer_count} 人` }),
+    el("div", { class: "raid-main" },
+      el("div", { class: "raid-name" }, c.user_name + " ",
+        c.user_login.toLowerCase() !== c.user_name.toLowerCase() ? el("span", { class: "login", text: c.user_login }) : null),
+      el("div", { class: "raid-sub", title: c.title, text: [c.game_name || "カテゴリなし", uptime(c.started_at), c.reasons.join("・"), c.memo ? `メモ: ${c.memo}` : ""].filter(Boolean).join(" · ") })),
+    el("button", { text: "Twitch で開く", onclick: () => openChannel(c.user_id, c.user_login) }),
+    el("button", { text: "/raid をコピー", title: `「/raid ${c.user_login}」をコピーします。Twitch のチャットに貼り付けて送るとレイドできます`, onclick: () => copyRaid(c) }))));
+}
+async function copyRaid(c) {
+  const cmd = `/raid ${c.user_login}`;
+  try {
+    await navigator.clipboard.writeText(cmd);
+    toast(`「${cmd}」をコピーしました。Twitch のチャットに貼り付けて送るとレイドできます`);
+  } catch (e) {
+    toast(`コピーできませんでした: ${e}`);
+  }
+}
+$("openRaid").addEventListener("click", openRaid);
+$("raidReload").addEventListener("click", openRaid);
+$("raidClose").addEventListener("click", () => $("raid").classList.add("hidden"));
 
 // 配信者のメモを書く画面を開く。保存したら onSaved(新しいメモ) を呼ぶ
 let memoTarget = null;

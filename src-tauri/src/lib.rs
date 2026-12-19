@@ -2,6 +2,7 @@
 mod autostart;
 mod db;
 mod engine;
+mod raid;
 mod settings;
 mod similar;
 mod twitch;
@@ -447,6 +448,154 @@ fn set_memo(
     state.db.set_memo(&user_id, &login, &name, &memo, now())?;
     let _ = app.emit("streams-updated", ());
     Ok(memo)
+}
+
+#[derive(Serialize)]
+struct RaidCandidate {
+    user_id: String,
+    user_login: String,
+    user_name: String,
+    game_name: String,
+    title: String,
+    viewer_count: u32,
+    started_at: String,
+    liked: bool,
+    followed: bool,
+    reasons: Vec<String>,
+    memo: String,
+}
+
+#[derive(Serialize)]
+struct RaidList {
+    /// 自分が配信中か(確かめられなかったときは null)
+    self_live: Option<bool>,
+    /// 自分の配信のカテゴリー(配信していなければ空)
+    self_game: String,
+    logged_in: bool,
+    /// フォロー中の配信を読めなかったときの理由
+    followed_error: Option<String>,
+    min_viewers: u32,
+    max_viewers: u32,
+    items: Vec<RaidCandidate>,
+}
+
+/// レイド先の候補の上限
+const RAID_MAX: usize = 50;
+
+/// レイド先の候補。今の一覧(視聴者数の範囲内か ♥)と、Twitch でフォロー中の配信中のチャンネルから、
+/// 日本語の配信を選び、規模の近い順(♥・フォロー中・同じカテゴリー・始めたばかりを少し前に)に並べる。
+/// 非表示にしたチャンネルと自分は出さない。
+#[tauri::command]
+async fn raid_candidates(app: AppHandle, state: St<'_>) -> Result<RaidList, String> {
+    let s = state.settings();
+    let me = state.tw.user().await;
+    let logged_in = me.is_some();
+    let self_id = me.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+    // 自分の配信は、開いたときに確かめ直す(設定によっては取得のたびには確かめていないため)
+    let (self_live, self_game_id, self_game) = if logged_in {
+        match state.tw.own_stream().await {
+            Ok(own) => {
+                let live = own.is_some();
+                state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .status
+                    .self_live = live;
+                emit_status(&app, &state);
+                let (gid, gname) = own.map(|o| (o.game_id, o.game_name)).unwrap_or_default();
+                (Some(live), gid, gname)
+            }
+            Err(e) => {
+                log(&format!("自分の配信中かを確かめられませんでした: {e}"));
+                (None, String::new(), String::new())
+            }
+        }
+    } else {
+        (None, String::new(), String::new())
+    };
+    let (followed_live, followed_error) = if logged_in {
+        match state.tw.followed_live().await {
+            Ok(v) => (v, None),
+            Err(e) => {
+                log(&format!("フォロー中の配信を読めませんでした: {e}"));
+                (Vec::new(), Some(e))
+            }
+        }
+    } else {
+        (Vec::new(), None)
+    };
+    let marks = state.db.marks();
+    let memos = state.db.memos();
+    let (latest, followed_set) = {
+        let inner = state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.latest.clone(), inner.followed.clone())
+    };
+    let followed_ids: std::collections::HashSet<String> =
+        followed_live.iter().map(|f| f.user_id.clone()).collect();
+    let mut pool: std::collections::HashMap<String, twitch::HelixStream> =
+        std::collections::HashMap::new();
+    for st in latest.into_iter().chain(followed_live) {
+        pool.entry(st.user_id.clone()).or_insert(st);
+    }
+    let now_t = now();
+    let mut scored: Vec<(f64, RaidCandidate)> = pool
+        .into_values()
+        .filter(|st| st.language == "ja")
+        .filter(|st| st.user_id != self_id)
+        .filter(|st| marks.get(&st.user_id).copied().unwrap_or(0) >= 0)
+        .map(|st| {
+            let liked = marks.get(&st.user_id).copied().unwrap_or(0) > 0;
+            let followed = followed_ids.contains(&st.user_id) || followed_set.contains(&st.user_id);
+            let minutes_live = chrono::DateTime::parse_from_rfc3339(&st.started_at)
+                .ok()
+                .map(|t| (now_t - t.timestamp()) / 60);
+            let r = raid::raid_score(
+                &raid::RaidInput {
+                    viewers: st.viewer_count,
+                    liked,
+                    followed,
+                    same_category: !self_game_id.is_empty() && st.game_id == self_game_id,
+                    minutes_live,
+                },
+                s.min_viewers,
+                s.max_viewers,
+            );
+            (
+                r.score,
+                RaidCandidate {
+                    memo: memos.get(&st.user_id).cloned().unwrap_or_default(),
+                    user_id: st.user_id,
+                    user_login: st.user_login,
+                    user_name: st.user_name,
+                    game_name: st.game_name,
+                    title: st.title,
+                    viewer_count: st.viewer_count,
+                    started_at: st.started_at,
+                    liked,
+                    followed,
+                    reasons: r.reasons,
+                },
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.user_login.cmp(&b.1.user_login))
+    });
+    Ok(RaidList {
+        self_live,
+        self_game,
+        logged_in,
+        followed_error,
+        min_viewers: s.min_viewers,
+        max_viewers: s.max_viewers,
+        items: scored.into_iter().take(RAID_MAX).map(|(_, c)| c).collect(),
+    })
 }
 
 /// ♥ の配信者ごとに、次に配信しそうな曜日・時刻(近い順)。
@@ -1871,6 +2020,7 @@ pub fn run() {
             set_mark,
             set_memo,
             liked_next,
+            raid_candidates,
             list_marked,
             exclude_game,
             search_categories,

@@ -18,6 +18,7 @@
   <span id="status" class="status"></span>
   <label class="autoscan" title="オンのあいだは、設定の「取得の間隔」ごとに自動で取得し、通知も出します。オフのあいだは、「更新」を押したときだけ取得します"><input type="checkbox" id="autoScan"> 自動更新</label>
   <button id="refresh" title="今すぐ Twitch から取得し直します">⟳ 更新</button>
+  <button id="openRaid" title="配信を終えるときのレイド先の候補を出します(規模の近い日本語の配信を、レイドしやすい順に並べます)">レイド先</button>
   <button id="openCats">カテゴリー</button>
   <button id="openSettings" class="primary">設定</button>
 </header>
@@ -379,6 +380,20 @@
       <button id="exCatsToggle">展開</button>
     </div>
     <div id="excludedCats" class="cat-results hidden"></div>
+  </div>
+</div>
+
+<!-- レイド先の候補 -->
+<div id="raid" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="raidTitle">
+  <div class="dialog wide">
+    <div class="drawer-head">
+      <h2 id="raidTitle">レイド先の候補</h2>
+      <button id="raidReload">読み直す</button>
+      <button id="raidClose">閉じる</button>
+    </div>
+    <p class="muted" id="raidMeta"></p>
+    <p class="muted">今の一覧の配信と、♥・Twitch でフォロー中の配信中のチャンネルから、日本語の配信を出します。設定の視聴者数の範囲に近い順に並べ、♥・フォロー中・同じカテゴリー・始めたばかりの配信を少し前に出します。非表示にしたチャンネルは出しません。「/raid をコピー」を押してから、Twitch のチャットに貼り付けて送るとレイドできます。</p>
+    <div id="raidList" class="raid-list"></div>
   </div>
 </div>
 

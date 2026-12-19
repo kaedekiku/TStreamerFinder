@@ -672,6 +672,35 @@ impl Twitch {
         Ok(out)
     }
 
+    /// フォロー中のチャンネルのうち、いま配信中のもの(多くても 300 件)。
+    pub async fn followed_live(&self) -> Result<Vec<HelixStream>, String> {
+        let (uid, _) = self.user().await.ok_or(NOT_LOGGED_IN)?;
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..3 {
+            let mut q = vec![("user_id", uid.clone()), ("first", "100".to_string())];
+            if let Some(a) = &after {
+                q.push(("after", a.clone()));
+            }
+            let v = self.get("streams/followed", &q).await?;
+            let (data, _) = parse_streams(&v["data"]);
+            out.extend(data);
+            after = v["pagination"]["cursor"].as_str().map(|s| s.to_string());
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// 自分の配信(配信していなければ None)。
+    pub async fn own_stream(&self) -> Result<Option<HelixStream>, String> {
+        let (uid, _) = self.user().await.ok_or(NOT_LOGGED_IN)?;
+        let v = self.get("streams", &[("user_id", uid)]).await?;
+        let (data, _) = parse_streams(&v["data"]);
+        Ok(data.into_iter().next())
+    }
+
     pub async fn search_categories(&self, query: &str) -> Result<Value, String> {
         let v = self
             .get(
